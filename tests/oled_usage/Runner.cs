@@ -53,7 +53,7 @@ internal static class OledUsageTests
     static Bitmap Render(OledUsageFrame frame,bool expanded)
     {
         var pc=new PcMetricsSnapshot { SampledAtUtc=DateTimeOffset.UtcNow,NetworkSpeedAvailable=true,NetworkUploadKiBPerSecond=80,NetworkDownloadKiBPerSecond=1234 };
-        return (Bitmap)Pixel.GetMethod("Render",Static).Invoke(null,new object[]{new Size(408,expanded?216:108),frame,pc,expanded});
+        return (Bitmap)Pixel.GetMethod("Render",Static).Invoke(null,new object[]{new Size(408,expanded?216:108),frame,pc,expanded,null});
     }
     [STAThread] static int Main(string[] args)
     {
@@ -208,7 +208,7 @@ internal static class OledUsageTests
             using(var instance=(IDisposable)Activator.CreateInstance(renderer,true))
                 foreach(string style in new[]{"glass","minimal","classic"})
                 {
-                    using(var image=(Bitmap)renderer.GetMethod("RenderUsageFrame",Instance).Invoke(instance,new object[]{new Size(420,300),quota,style,0f,false,"CNY 6.78\r\n已更新", "U80K D1.2M",false,true,false,false,local,true,bridge.GetOledUsage(true),account}))
+                    using(var image=(Bitmap)renderer.GetMethod("RenderUsageFrame",Instance).Invoke(instance,new object[]{new Size(420,300),quota,style,0f,false,"CNY 6.78\r\n已更新", "U80K D1.2M",false,true,false,false,local,true,bridge.GetOledUsage(true),account,null}))
                         image.Save(Path.Combine(output,"account-"+style+".png"));
                     Check(true,"Account rendering "+style);
                 }

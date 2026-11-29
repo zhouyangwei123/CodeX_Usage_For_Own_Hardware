@@ -11,6 +11,7 @@ namespace CodexToolsHost.Updates
         public const int AppCapacity = 57344;
         public const int Header = 512;
         public const uint Target = 0x04690080;
+        public const uint R02Target = 0x04690100;
 
         public static uint Read32(byte[] data, int offset)
         {
@@ -30,6 +31,11 @@ namespace CodexToolsHost.Updates
         }
         public static void Validate(byte[] data, bool boot, bool exactLength)
         {
+            Validate(data, boot, exactLength, Target);
+        }
+
+        public static void Validate(byte[] data, bool boot, bool exactLength, uint expectedTarget)
+        {
             if (data == null || data.Length < 1024)
                 throw new InvalidDataException("固件文件过短。");
             uint address = boot ? BootBase : AppBase;
@@ -37,7 +43,7 @@ namespace CodexToolsHost.Updates
             int capacity = boot ? BootSize : AppCapacity;
             uint length = Read32(data,Header+12);
             if (Read32(data,Header)!=magic || Read32(data,Header+4)!=1 ||
-                Read32(data,Header+8)!=address || Read32(data,Header+24)!=Target ||
+                Read32(data,Header+8)!=address || Read32(data,Header+24)!=expectedTarget ||
                 Read32(data,Header+28)!=0 || length<1024 || length>capacity ||
                 length>data.Length || (length&7)!=0 || (exactLength && length!=data.Length))
                 throw new InvalidDataException("固件型号或分区不匹配；USB升级仅接受本设备的新格式应用BIN。");
@@ -64,6 +70,22 @@ namespace CodexToolsHost.Updates
                 (wrp&127)!=0 || ((wrp>>16)&127)!=end)
                 throw new InvalidDataException("设备启动区保护或启动配置不匹配，请使用首次ST-Link安装流程。");
             return end;
+        }
+
+        public static void ValidateR02Options(byte[] options)
+        {
+            if (ProtectedEndPage(options) != 3 ||
+                (Read32(options, 40) & 0xff) != 0)
+                throw new InvalidDataException("R0.2 需要双 Bank 模式和 8 KiB 启动区写保护。");
+
+            // RM0440, dual bank: 2 KiB per WRP page, 8 bytes per PCROP doubleword.
+            uint wrpB = Read32(options, 32);
+            uint firstPage = wrpB & 127, lastPage = (wrpB >> 16) & 127;
+            if (firstPage <= lastPage && firstPage <= 31 && lastPage >= 4)
+                throw new InvalidDataException("WRP1B 覆盖了应用区，升级已停止。");
+            uint pcropStart = Read32(options, 8) & 0x7fff, pcropEnd = Read32(options, 16) & 0x7fff;
+            if (pcropStart <= pcropEnd && pcropStart <= 0x1fff && pcropEnd >= 0x400)
+                throw new InvalidDataException("PCROP1 覆盖了应用区，升级已停止。");
         }
     }
 }

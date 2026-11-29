@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -9,6 +11,7 @@ using System.Windows.Forms;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
 using CodexToolsHost.Monitor;
+using CodexToolsHost.Paper;
 using CodexToolsHost.Protocol;
 using CodexToolsHost.Tests;
 using CodexToolsHost.UI;
@@ -66,6 +69,7 @@ internal static class HudActivationTests
         {
             string fixture=Path.Combine(root,activity?"activity":"legacy");Directory.CreateDirectory(fixture);
             var config=AppConfig.Load(fixture,fixture);config.QuotaHudTopMost=true;config.QuotaHudVisible=true;config.Mijia.AutoRefresh=false;
+            config.QuotaHudStyle="glass"; // These two fixtures assert the classic pre-pixel dimensions.
             config.QuotaHudScalePercent=100;config.QuotaHudX=100;config.QuotaHudY=180;config.Save();
             using(var bridge=Bridge(config))
             using(var usage=new LocalUsageService(home))
@@ -152,7 +156,95 @@ internal static class HudActivationTests
             Call(tray,"ToggleQuotaHud");Pump(1100);
             Check(!hud.Visible&&!trayConfig.QuotaHudVisible,"intentional hide stays hidden after maintenance tick");
         }
+        CheckPaperMenus(root);
     }
+
+    static void CheckPaperMenus(string root)
+    {
+        var config = AppConfig.LoadR02(Path.Combine(root, "paper-tray"));
+        config.QuotaHudVisible = false;
+        config.Mijia.AutoRefresh = false;
+        config.UpdateChecksEnabled = false;
+        using (var bridge = Bridge(config))
+        {
+            typeof(BridgeService).GetProperty("UsesPaper").GetSetMethod(true).Invoke(bridge, new object[] { true });
+            var paper = new PaperClient((IDeviceLink)Field(bridge, "_link"), () => false);
+            typeof(BridgeService).GetProperty("Paper").GetSetMethod(true).Invoke(bridge, new object[] { paper });
+            using (var tray = new TrayApp(config, bridge))
+            {
+                Call(tray, "OpenPaperSettings");
+                Pump(30);
+                var form = (SettingsForm)Field(tray, "_settingsForm");
+                var trayIcon = (NotifyIcon)Field(tray, "_icon");
+                Check(ReferenceEquals(form.Icon, trayIcon.Icon), "settings window and tray share the application icon");
+                using (var expected = Icon.ExtractAssociatedIcon(typeof(SettingsForm).Assembly.Location))
+                {
+                    Check(expected != null && SameIconPixels(expected, form.Icon),
+                        "the shared icon comes from the existing EXE resource");
+                }
+
+                var menu = trayIcon.ContextMenuStrip;
+                var group = menu.Items.OfType<ToolStripMenuItem>().SingleOrDefault(item => item.Text == "浮窗设置");
+                Check(group != null && group.DropDownItems.Contains((ToolStripMenuItem)Field(tray, "_quotaHudStyleItem")) &&
+                    group.DropDownItems.Contains((ToolStripMenuItem)Field(tray, "_paperHudSizeItem")),
+                    "R0.2 tray puts appearance and sizes in the same submenu");
+
+                var nav = (Button[])Field(form, "_navigationButtons");
+                if (!SystemInformation.HighContrast)
+                {
+                    Check(nav[1].BackColor.GetBrightness() < .25f && nav[1].ForeColor.GetBrightness() > .8f &&
+                        nav[0].BackColor.GetBrightness() > .8f, "paper navigation has high-contrast selection on a light rail");
+                    Check(menu.RenderMode == ToolStripRenderMode.Custom, "R0.2 tray applies a paper palette");
+                }
+
+                SaveControlPreview(form, Path.Combine(root, "settings-paper.png"));
+                nav[0].PerformClick();
+                Pump(20);
+                SaveControlPreview(form, Path.Combine(root, "settings-overview.png"));
+                nav[4].PerformClick();
+                Pump(20);
+                SaveControlPreview(form, Path.Combine(root, "settings-diagnostics.png"));
+                form.Size = form.MinimumSize;
+                nav[2].PerformClick();
+                Pump(20);
+                SaveControlPreview(form, Path.Combine(root, "settings-hud-compact.png"));
+
+                menu.Show(new Point(30, 30));
+                Pump(25);
+                SaveControlPreview(menu, Path.Combine(root, "tray-menu.png"));
+                if (group != null)
+                {
+                    group.ShowDropDown();
+                    Pump(25);
+                    SaveControlPreview(group.DropDown, Path.Combine(root, "tray-menu-hud.png"));
+                }
+                menu.Close();
+            }
+        }
+    }
+
+    static bool SameIconPixels(Icon first, Icon second)
+    {
+        using (var left = first.ToBitmap())
+        using (var right = second.ToBitmap())
+        {
+            if (left.Size != right.Size) return false;
+            for (int y = 0; y < left.Height; y++)
+                for (int x = 0; x < left.Width; x++)
+                    if (left.GetPixel(x, y) != right.GetPixel(x, y)) return false;
+            return true;
+        }
+    }
+
+    static void SaveControlPreview(Control control, string path)
+    {
+        using (var frame = new Bitmap(control.Width, control.Height))
+        {
+            control.DrawToBitmap(frame, new Rectangle(Point.Empty, frame.Size));
+            frame.Save(path, ImageFormat.Png);
+        }
+    }
+
     static bool Above(IntPtr a,IntPtr b){for(IntPtr h=GetWindow(a,2);h!=IntPtr.Zero;h=GetWindow(h,2))if(h==b)return true;return false;}
     static void TestDesktopFloor(QuotaHudForm hud,Form blocker,string prefix)
     {

@@ -8,6 +8,7 @@ using CodexToolsHost.Mijia;
 using CodexToolsHost.Model;
 using CodexToolsHost.Monitor;
 using CodexToolsHost.Protocol;
+using CodexToolsHost.Paper;
 using CodexToolsHost.Quota;
 using CodexToolsHost.Usage;
 using CodexToolsHost.Updates;
@@ -88,9 +89,15 @@ namespace CodexToolsHost.UI
         private readonly BridgeService _bridge;
         private readonly LocalUsageService _usage;
         private readonly ReleaseUpdateService _updates;
+        private readonly PaperSync _paper;
+        private readonly bool _usePaperPalette;
+        private FirmwareUpdatePanel _firmwarePanel;
         public event Action HudDisplaySettingsChanged;
+        private static readonly string[] HudStyles = { "glass", "minimal", "classic", "pixel", "paper" };
         private ComboBox _hudStyle;
-        private ComboBox _hudScale;
+        private ComboBox _hudPaperPage;
+        private NumericUpDown _hudScale;
+        private NumericUpDown _hudPaperSize;
         private NumericUpDown _hudOpacity;
         private CheckBox _hudVisible;
         private CheckBox _hudTopMost;
@@ -99,6 +106,8 @@ namespace CodexToolsHost.UI
         private int _hudDirtyFields;
         private bool _loadingHudSettings;
         private TabControl _tabs;
+        private TabPage _paperPage;
+        private PaperSettingsPanel _paperPanel;
         private Button[] _navigationButtons;
         private TabControl _servicesSections;
         private TabControl _diagnosticsSections;
@@ -146,6 +155,10 @@ namespace CodexToolsHost.UI
         private Label _codexQuotaStatus;
         private Label _codexPrimaryValue;
         private Label _codexSecondaryValue;
+        private Label _codexPrimaryCaption;
+        private Label _codexSecondaryCaption;
+        private Label _codexPrimaryReset;
+        private Label _codexSecondaryReset;
         private Label _overviewDeviceHealth;
         private Label _overviewProviderHealth;
         private Label _overviewPcSummary;
@@ -159,13 +172,22 @@ namespace CodexToolsHost.UI
             : this(config, bridge, null, null) { }
 
         public SettingsForm(AppConfig config, BridgeService bridge,
-            LocalUsageService usage, ReleaseUpdateService updates)
+            LocalUsageService usage, ReleaseUpdateService updates, PaperSync paper = null)
         {
             _config = config;
             _bridge = bridge;
             _usage = usage;
             _updates = updates;
-            Text = "CodeX Tools 设置";
+            _paper = paper;
+            _usePaperPalette = bridge.UsesPaper && !SystemInformation.HighContrast;
+            Text = bridge.UsesPaper ? "CodeX Tools R0.2 设置" : "CodeX Tools 设置";
+            Icon = HostApplicationIcon.Shared;
+            if (bridge.UsesPaper) Font = PaperUiStyle.BodyFont;
+            if (_usePaperPalette)
+            {
+                BackColor = PaperUiStyle.Page;
+                ForeColor = PaperUiStyle.Ink;
+            }
             Width = 1020;
             Height = 760;
             MinimumSize = new Size(900, 650);
@@ -200,13 +222,20 @@ namespace CodexToolsHost.UI
         private void BuildTabs()
         {
             _tabs = new TabControl { Dock = DockStyle.Fill, Name = "pageTabs",
-                Font = new Font("Microsoft YaHei UI", 10f),
+                Font = PaperUiStyle.BodyFont,
                 Appearance = TabAppearance.FlatButtons, SizeMode = TabSizeMode.Fixed,
                 ItemSize = new Size(0, 1), TabStop = false };
             _tabs.TabPages.Add(BuildOverviewTab());
-            _tabs.TabPages.Add(BuildButtonsAndEncoderTab());
+            if (_bridge.UsesPaper)
+            {
+                _paperPage = new TabPage("墨水屏");
+                _paperPanel = new PaperSettingsPanel(_paper);
+                _paperPage.Controls.Add(_paperPanel);
+                _tabs.TabPages.Add(_paperPage);
+            }
+            else _tabs.TabPages.Add(BuildButtonsAndEncoderTab());
             TabPage display = BuildDisplayTab();
-            display.Text = "显示与灯效";
+            display.Text = _bridge.UsesPaper ? "桌面浮窗" : "显示与灯效";
             _tabs.TabPages.Add(display);
             _tabs.TabPages.Add(BuildServicesTab());
             _tabs.TabPages.Add(BuildDiagnosticsTab());
@@ -217,8 +246,11 @@ namespace CodexToolsHost.UI
                 _tabs.TabPages.Add(usagePage);
             }
             foreach (TabPage page in _tabs.TabPages)
-                if (page.BackColor != Color.FromArgb(246, 248, 251))
+            {
+                if (_usePaperPalette) PaperUiStyle.StyleContent(page, page == _paperPage ? _paperPanel.SyncAction : null);
+                else if (!_bridge.UsesPaper)
                     page.BackColor = Color.FromArgb(246, 248, 251);
+            }
             _tabs.SelectedIndexChanged += delegate
             {
                 UpdateNavigationSelection();
@@ -238,35 +270,61 @@ namespace CodexToolsHost.UI
             UpdateNavigationSelection();
         }
 
+        internal void ShowPaperPage()
+        {
+            if (_paperPage != null) _tabs.SelectedTab = _paperPage;
+        }
+
+        internal void ShowPaperNoteEditor()
+        {
+            if (_paperPanel == null) return;
+            ShowPaperPage();
+            _paperPanel.FocusNoteEditor();
+        }
+
         private Panel BuildNavigation()
         {
-            var navigation = new Panel { Dock = DockStyle.Left, Width = 192,
-                BackColor = Color.FromArgb(30, 45, 67), Padding = new Padding(0, 0, 1, 0) };
-            var header = new Panel { Dock = DockStyle.Top, Height = 96 };
-            header.Controls.Add(new Label { Text = "CodeX Tools", Dock = DockStyle.Top,
-                Height = 52, Padding = new Padding(18, 18, 0, 0),
-                ForeColor = Color.White, Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold) });
-            header.Controls.Add(new Label { Text = "设备与服务", Dock = DockStyle.Bottom,
-                Height = 32, Padding = new Padding(18, 0, 0, 0),
-                ForeColor = Color.FromArgb(180, 198, 219), Font = new Font("Microsoft YaHei UI", 9f) });
-            var items = new Panel { Dock = DockStyle.Fill };
-            _navigationButtons = new Button[_tabs.TabPages.Count];
-            for (int index = _tabs.TabPages.Count - 1; index >= 0; index--)
+            bool paper = _bridge.UsesPaper;
+            var navigation = new Panel { Name = "settingsNavigation", Dock = DockStyle.Left, Width = paper ? 180 : 192,
+                BackColor = paper ? (_usePaperPalette ? PaperUiStyle.Rail : SystemColors.Control) : Color.FromArgb(30, 45, 67),
+                Padding = paper ? new Padding(12, 0, 13, 0) : new Padding(0, 0, 1, 0) };
+            var header = new Panel { Dock = DockStyle.Top, Height = paper ? 66 : 96 };
+            header.Controls.Add(new Label { Text = "CodeX Tools", Dock = DockStyle.Top, Height = 52,
+                Padding = paper ? new Padding(11, 12, 0, 0) : new Padding(18, 18, 0, 0),
+                TextAlign = paper ? ContentAlignment.MiddleLeft : ContentAlignment.TopLeft,
+                ForeColor = paper ? ForeColor : Color.White,
+                Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold) });
+            if (!paper)
+                header.Controls.Add(new Label { Text = "设备与服务", Dock = DockStyle.Bottom,
+                    Height = 32, Padding = new Padding(18, 0, 0, 0),
+                    ForeColor = Color.FromArgb(180, 198, 219), Font = new Font("Microsoft YaHei UI", 9f) });
+            if (_usePaperPalette)
+                navigation.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    using (var rule = new Pen(PaperUiStyle.Rule))
+                        e.Graphics.DrawLine(rule, navigation.Width - 1, 0, navigation.Width - 1, navigation.Height);
+                };
+
+            int count = _tabs.TabPages.Count;
+            var items = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = count + 1 };
+            items.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            _navigationButtons = new Button[count];
+            for (int index = 0; index < count; index++)
             {
                 int selectedIndex = index;
-                var button = new Button { Text = _tabs.TabPages[index].Text, Dock = DockStyle.Top,
-                    Height = 52, FlatStyle = FlatStyle.Flat,
-                    TextAlign = ContentAlignment.MiddleLeft,
-                    Padding = new Padding(18, 0, 0, 0),
-                    Font = new Font("Microsoft YaHei UI", 10f),
-                    ForeColor = Color.FromArgb(210, 221, 235),
+                items.RowStyles.Add(new RowStyle(SizeType.Absolute, paper ? 43 : 52));
+                var button = new Button { Text = _tabs.TabPages[index].Text, Dock = DockStyle.Fill,
+                    FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft,
+                    Margin = paper ? new Padding(0, 2, 0, 2) : Padding.Empty,
+                    Padding = new Padding(paper ? 11 : 18, 0, 0, 0), TabIndex = index,
+                    Font = _tabs.Font, UseVisualStyleBackColor = false,
                     BackColor = navigation.BackColor };
                 button.FlatAppearance.BorderSize = 0;
-                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(48, 69, 97);
                 button.Click += delegate { _tabs.SelectedIndex = selectedIndex; };
                 _navigationButtons[index] = button;
-                items.Controls.Add(button);
+                items.Controls.Add(button, 0, index);
             }
+            items.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             navigation.Controls.Add(items);
             navigation.Controls.Add(header);
             return navigation;
@@ -278,48 +336,93 @@ namespace CodexToolsHost.UI
             for (int index = 0; index < _navigationButtons.Length; index++)
             {
                 bool selected = index == _tabs.SelectedIndex;
-                _navigationButtons[index].BackColor = selected
-                    ? Color.FromArgb(56, 91, 139) : Color.FromArgb(30, 45, 67);
-                _navigationButtons[index].ForeColor = selected
-                    ? Color.White : Color.FromArgb(210, 221, 235);
+                var button = _navigationButtons[index];
+                if (_usePaperPalette)
+                {
+                    button.BackColor = selected ? PaperUiStyle.Ink : PaperUiStyle.Rail;
+                    button.ForeColor = selected ? Color.White : PaperUiStyle.Ink;
+                    button.FlatAppearance.MouseOverBackColor = selected ? PaperUiStyle.Ink : PaperUiStyle.Hover;
+                    button.FlatAppearance.MouseDownBackColor = button.FlatAppearance.MouseOverBackColor;
+                }
+                else if (_bridge.UsesPaper)
+                {
+                    button.BackColor = selected ? SystemColors.Highlight : SystemColors.Control;
+                    button.ForeColor = selected ? SystemColors.HighlightText : SystemColors.ControlText;
+                    button.FlatAppearance.MouseOverBackColor = button.BackColor;
+                }
+                else
+                {
+                    button.BackColor = selected ? Color.FromArgb(56, 91, 139) : Color.FromArgb(30, 45, 67);
+                    button.ForeColor = selected ? Color.White : Color.FromArgb(210, 221, 235);
+                    button.FlatAppearance.MouseOverBackColor = Color.FromArgb(48, 69, 97);
+                }
             }
         }
 
         private TabPage BuildOverviewTab()
         {
-            var page = new TabPage("总览") { BackColor = Color.FromArgb(246, 248, 251) };
+            var page = new TabPage("总览");
+            bool paper = _bridge.UsesPaper;
+            Color dataInk = _usePaperPalette ? PaperUiStyle.Ink : Color.FromArgb(33, 55, 83);
             var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1,
-                RowCount = 5, Padding = new Padding(18), AutoScroll = true };
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 176));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 116));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 148));
+                RowCount = 5, Padding = paper ? new Padding(24, 18, 24, 16) : new Padding(18), AutoScroll = true };
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, paper ? 52 : 64));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, paper ? 178 : 176));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, paper ? 105 : 116));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, paper ? 126 : 148));
             content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             var heading = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8) };
             heading.Controls.Add(new Label { Text = "总览", Dock = DockStyle.Left, Width = 140,
-                Font = new Font("Microsoft YaHei UI", 17f, FontStyle.Bold),
+                Font = paper ? PaperUiStyle.HeadingFont : new Font("Microsoft YaHei UI", 17f, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleLeft });
-            var refresh = new Button { Name = "refreshQuotaButton", Text = "刷新额度",
-                Dock = DockStyle.Right, Width = 110, Height = 32,
-                BackColor = Color.White, FlatStyle = FlatStyle.Flat };
+            var refresh = new Button { Name = "refreshQuotaButton", Text = "刷新额度", Width = 110, Height = 32 };
+            if (paper) PaperUiStyle.FitAction(refresh);
+            var refreshLayout = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 120,
+                FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(0, 3, 0, 0) };
             refresh.FlatAppearance.BorderColor = Color.FromArgb(198, 209, 222);
             refresh.Click += delegate { _bridge.RefreshQuota(); UpdateOverview(); };
-            heading.Controls.Add(refresh);
+            refreshLayout.Controls.Add(refresh);
+            heading.Controls.Add(refreshLayout);
             content.Controls.Add(heading, 0, 0);
 
-            var quotaCard = CreateOverviewCard(4);
-            quotaCard.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            quotaCard.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            quotaCard.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            quotaCard.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            quotaCard.Controls.Add(CreateOverviewTitle("Codex 额度"), 0, 0);
+            var quotaCard = CreateOverviewCard(paper ? 5 : 4);
             _codexQuotaStatus = CreateOverviewValue("codexQuotaStatus", "--", Color.DimGray);
-            _codexPrimaryValue = CreateOverviewValue("codexPrimaryValue", "--", Color.FromArgb(33, 55, 83));
-            _codexSecondaryValue = CreateOverviewValue("codexSecondaryValue", "--", Color.FromArgb(33, 55, 83));
-            quotaCard.Controls.Add(_codexQuotaStatus, 0, 1);
-            quotaCard.Controls.Add(_codexPrimaryValue, 0, 2);
-            quotaCard.Controls.Add(_codexSecondaryValue, 0, 3);
+            _codexPrimaryValue = CreateOverviewValue("codexPrimaryValue", "--", dataInk);
+            _codexSecondaryValue = CreateOverviewValue("codexSecondaryValue", "--", dataInk);
+            Label quotaHeading = CreateOverviewTitle("Codex 额度");
+            quotaCard.Controls.Add(quotaHeading, 0, 0);
+            if (paper)
+            {
+                quotaCard.ColumnCount = 2;
+                quotaCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+                quotaCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+                foreach (int height in new[] { 30, 22, 41, 24, 26 })
+                    quotaCard.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+                quotaCard.SetColumnSpan(quotaHeading, 2);
+                var muted = _usePaperPalette ? PaperUiStyle.Muted : SystemColors.ControlText;
+                _codexPrimaryCaption = CreateOverviewValue("primaryQuotaCaption", "", muted);
+                _codexSecondaryCaption = CreateOverviewValue("secondaryQuotaCaption", "", muted);
+                _codexPrimaryReset = CreateOverviewValue("primaryQuotaReset", "", muted);
+                _codexSecondaryReset = CreateOverviewValue("secondaryQuotaReset", "", muted);
+                _codexPrimaryValue.Font = _codexSecondaryValue.Font = PaperUiStyle.MetricFont;
+                quotaCard.Controls.Add(_codexPrimaryCaption, 0, 1);
+                quotaCard.Controls.Add(_codexSecondaryCaption, 1, 1);
+                quotaCard.Controls.Add(_codexPrimaryValue, 0, 2);
+                quotaCard.Controls.Add(_codexSecondaryValue, 1, 2);
+                quotaCard.Controls.Add(_codexPrimaryReset, 0, 3);
+                quotaCard.Controls.Add(_codexSecondaryReset, 1, 3);
+                quotaCard.Controls.Add(_codexQuotaStatus, 0, 4);
+                quotaCard.SetColumnSpan(_codexQuotaStatus, 2);
+            }
+            else
+            {
+                foreach (int height in new[] { 34, 34, 42, 42 })
+                    quotaCard.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+                quotaCard.Controls.Add(_codexQuotaStatus, 0, 1);
+                quotaCard.Controls.Add(_codexPrimaryValue, 0, 2);
+                quotaCard.Controls.Add(_codexSecondaryValue, 0, 3);
+            }
             content.Controls.Add(quotaCard, 0, 1);
 
             var healthCards = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2,
@@ -331,14 +434,14 @@ namespace CodexToolsHost.UI
             deviceCard.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             deviceCard.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             deviceCard.Controls.Add(CreateOverviewTitle("设备链路"), 0, 0);
-            _overviewDeviceHealth = CreateOverviewValue("deviceHealth", "--", Color.FromArgb(33, 55, 83));
+            _overviewDeviceHealth = CreateOverviewValue("deviceHealth", "--", dataInk);
             deviceCard.Controls.Add(_overviewDeviceHealth, 0, 1);
             var providerCard = CreateOverviewCard(2);
             providerCard.Margin = new Padding(6, 0, 0, 8);
             providerCard.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             providerCard.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             providerCard.Controls.Add(CreateOverviewTitle("API 服务"), 0, 0);
-            _overviewProviderHealth = CreateOverviewValue("providerHealth", "--", Color.FromArgb(33, 55, 83));
+            _overviewProviderHealth = CreateOverviewValue("providerHealth", "--", dataInk);
             providerCard.Controls.Add(_overviewProviderHealth, 0, 1);
             healthCards.Controls.Add(deviceCard, 0, 0);
             healthCards.Controls.Add(providerCard, 1, 0);
@@ -348,26 +451,35 @@ namespace CodexToolsHost.UI
             pcCard.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             pcCard.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             pcCard.Controls.Add(CreateOverviewTitle("PC 简况"), 0, 0);
-            _overviewPcSummary = CreateOverviewValue("overviewPcSummary", "--", Color.FromArgb(33, 55, 83));
+            _overviewPcSummary = CreateOverviewValue("overviewPcSummary", "--", dataInk);
             pcCard.Controls.Add(_overviewPcSummary, 0, 1);
             content.Controls.Add(pcCard, 0, 3);
             page.Controls.Add(content);
             return page;
         }
 
-        private static TableLayoutPanel CreateOverviewCard(int rows)
+        private TableLayoutPanel CreateOverviewCard(int rows)
         {
-            return new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1,
+            var card = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1,
                 RowCount = rows, Padding = new Padding(16, 10, 16, 8),
-                Margin = new Padding(0, 0, 0, 8), BackColor = Color.White,
-                BorderStyle = BorderStyle.FixedSingle };
+                Margin = new Padding(0, 0, 0, 8),
+                BackColor = _usePaperPalette ? PaperUiStyle.Surface : SystemColors.Window,
+                BorderStyle = _usePaperPalette ? BorderStyle.None : BorderStyle.FixedSingle };
+            if (_usePaperPalette)
+                card.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    using (var pen = new Pen(PaperUiStyle.Rule))
+                        e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
+                };
+            return card;
         }
 
-        private static Label CreateOverviewTitle(string title)
+        private Label CreateOverviewTitle(string title)
         {
             return new Label { Text = title, Dock = DockStyle.Fill,
-                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(32, 55, 85), TextAlign = ContentAlignment.MiddleLeft };
+                Font = _bridge.UsesPaper ? PaperUiStyle.SectionFont : new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
+                ForeColor = _usePaperPalette ? PaperUiStyle.Ink : Color.FromArgb(32, 55, 85),
+                TextAlign = ContentAlignment.MiddleLeft };
         }
 
         private static Label CreateOverviewValue(string name, string value, Color color)
@@ -402,7 +514,7 @@ namespace CodexToolsHost.UI
         private TabPage BuildServicesTab()
         {
             var page = new TabPage("服务与集成") { Padding = new Padding(10) };
-            _servicesSections = new TabControl { Dock = DockStyle.Fill };
+            _servicesSections = new TabControl { Name = "servicesSections", Dock = DockStyle.Fill };
             _servicesSections.TabPages.Add(BuildApiBalanceTab());
             _servicesSections.TabPages.Add(BuildMijiaTab());
             _servicesSections.SelectedIndexChanged += delegate
@@ -427,11 +539,12 @@ namespace CodexToolsHost.UI
                 AutoEllipsis = true };
             layout.Controls.Add(_diagnosticDeviceHealth, 0, 0);
             layout.Controls.Add(_diagnosticProviderHealth, 0, 1);
-            _diagnosticsSections = new TabControl { Dock = DockStyle.Fill };
+            _diagnosticsSections = new TabControl { Name = "diagnosticsSections", Dock = DockStyle.Fill };
             _diagnosticsSections.TabPages.Add(BuildMonitorTab());
             _diagnosticsSections.TabPages.Add(BuildAboutTab());
             var firmwarePage = new TabPage("设备固件升级");
-            firmwarePage.Controls.Add(new FirmwareUpdatePanel(_bridge, this));
+            _firmwarePanel = new FirmwareUpdatePanel(_bridge, this);
+            firmwarePage.Controls.Add(_firmwarePanel);
             _diagnosticsSections.TabPages.Add(firmwarePage);
             if (_updates != null)
             {
@@ -606,29 +719,31 @@ namespace CodexToolsHost.UI
         private TabPage BuildApiBalanceTab()
         {
             TabPage page = new TabPage("API 余额");
+            bool paper = _bridge.UsesPaper;
             var layout = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                Dock = paper ? DockStyle.Top : DockStyle.Fill,
                 ColumnCount = 3,
-                Padding = new Padding(12),
+                Padding = paper ? new Padding(16, 12, 18, 6) : new Padding(12),
                 RowCount = 15,
-                AutoScroll = true
+                AutoScroll = !paper,
+                AutoSize = paper
             };
             for (int row = 0; row < 15; row++)
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute,
                     row == 5 || row == 9 || row >= 13 ? 62 : 36));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, paper ? 152 : 180));
 
-            layout.Controls.Add(new Label { Text = "血条显示来源：", TextAlign = ContentAlignment.MiddleRight }, 0, 0);
+            layout.Controls.Add(new Label { Text = paper ? "浮窗额度来源" : "血条显示来源：", TextAlign = ContentAlignment.MiddleRight }, 0, 0);
             _quotaDisplaySource = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             _quotaDisplaySource.Items.Add("DeepSeek 官方余额");
             _quotaDisplaySource.Items.Add("OpenCode Go 额度");
             layout.Controls.Add(_quotaDisplaySource, 1, 0);
             layout.Controls.Add(new Label
             {
-                Text = "悬浮窗同步使用",
+                Text = paper ? "显示在桌面浮窗" : "悬浮窗同步使用",
                 ForeColor = Color.Gray,
                 TextAlign = ContentAlignment.MiddleLeft
             }, 2, 0);
@@ -664,6 +779,7 @@ namespace CodexToolsHost.UI
             layout.Controls.Add(_dsRefresh, 1, 4);
 
             Button test = new Button { Text = "测试余额" };
+            if (paper) PaperUiStyle.FitAction(test);
             test.Click += delegate
             {
                 try
@@ -711,6 +827,7 @@ namespace CodexToolsHost.UI
             _goRefresh = new NumericUpDown { Minimum = 30, Maximum = 86400, Value = 300 };
             layout.Controls.Add(_goRefresh, 1, 8);
             Button testGo = new Button { Text = "测试 Go 额度" };
+            if (paper) PaperUiStyle.FitAction(testGo);
             testGo.Click += delegate
             {
                 try
@@ -768,6 +885,35 @@ namespace CodexToolsHost.UI
             }, 1, 14);
             layout.SetColumnSpan(layout.GetControlFromPosition(1, 14), 2);
             FillFormColumns(layout);
+            if (paper)
+            {
+                // Insert section labels while keeping the same settings controls and event handlers.
+                foreach (Control child in layout.Controls)
+                {
+                    int originalRow = layout.GetRow(child);
+                    layout.SetRow(child, originalRow + (originalRow >= 6 ? 2 : 1));
+                    if (layout.GetColumn(child) == 0 && child is Label)
+                        ((Label)child).TextAlign = ContentAlignment.MiddleLeft;
+                }
+                layout.RowStyles.Insert(0, new RowStyle(SizeType.Absolute, 36));
+                layout.RowStyles.Insert(7, new RowStyle(SizeType.Absolute, 37));
+                var generalHeading = new Label { Text = "余额服务", Font = PaperUiStyle.SectionFont, AutoSize = true,
+                    Margin = new Padding(0, 2, 0, 8) };
+                var goHeading = new Label { Text = "OpenCode Go", Font = PaperUiStyle.SectionFont, AutoSize = true,
+                    Margin = new Padding(0, 9, 0, 4) };
+                layout.Controls.Add(generalHeading, 0, 0);
+                layout.SetColumnSpan(generalHeading, 3);
+                layout.Controls.Add(goHeading, 0, 7);
+                layout.SetColumnSpan(goHeading, 3);
+                foreach (int row in new[] { 5, 6, 10, 11, 15, 16 })
+                    layout.RowStyles[row].SizeType = SizeType.AutoSize;
+                ((Label)layout.GetControlFromPosition(1, 15)).Text =
+                    "选择厂商可填入预设地址。自定义服务需填写可返回余额 JSON 的完整查询地址。";
+                ((Label)layout.GetControlFromPosition(1, 16)).Text =
+                    "Go 额度分别显示 5 小时、7 天和月度剩余比例。重置时间取自查询结果。";
+                test.Anchor = testGo.Anchor = AnchorStyles.Left;
+                page.AutoScroll = true;
+            }
             page.Controls.Add(layout);
             return page;
         }
@@ -806,6 +952,11 @@ namespace CodexToolsHost.UI
         private TabPage BuildDisplayTab()
         {
             TabPage page = new TabPage("显示");
+            if (_bridge.UsesPaper)
+            {
+                page.Controls.Add(BuildHudSettings());
+                return page;
+            }
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3,
                 Padding = new Padding(12), RowCount = 13, AutoScroll = true };
             for (int row = 0; row < 13; row++)
@@ -907,28 +1058,72 @@ namespace CodexToolsHost.UI
 
         private Control BuildHudSettings()
         {
+            bool paper = _bridge.UsesPaper;
+            int previewRow = paper ? 8 : 7;
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true,
-                ColumnCount = 2, RowCount = 8, Padding = new Padding(12) };
-            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+                ColumnCount = 2, RowCount = paper ? previewRow : previewRow + 1,
+                Padding = paper ? Padding.Empty : new Padding(12) };
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, paper ? 102 : 110));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int row = 0; row < 7; row++) panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 270));
-            _hudStyle = new ComboBox { Name = "hudStyle", DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
-            _hudStyle.Items.AddRange(new object[] { "柔光玻璃", "极简清晰", "经典双色", "像素 OLED" });
+            for (int i = 0; i < previewRow; i++) panel.RowStyles.Add(paper
+                ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, 46));
+            if (!paper) panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 270));
+            int choiceWidth = paper ? 176 : 260;
+            _hudStyle = new ComboBox { Name = "hudStyle", DropDownStyle = ComboBoxStyle.DropDownList, Width = choiceWidth };
+            _hudStyle.Items.AddRange(new object[] { "柔光玻璃", "极简清晰", "经典双色", paper ? "像素风" : "像素 OLED" });
+            if (paper) _hudStyle.Items.Add("同步墨水屏");
             string style = AppConfig.NormalizeQuotaHudStyle(_config.QuotaHudStyle);
-            _hudStyle.SelectedIndex = style == "minimal" ? 1 : style == "classic" ? 2 : style == "pixel" ? 3 : 0;
-            _hudScale = new ComboBox { Name = "hudScale", DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
-            _hudScale.Items.AddRange(new object[] { "60%", "75%", "90%", "100%" });
-            _hudScale.SelectedIndex = Array.IndexOf(new[] { 60, 75, 90, 100 }, _config.QuotaHudScalePercent);
+            _hudStyle.SelectedIndex = Array.IndexOf(HudStyles, style);
+            _hudScale = new NumericUpDown { Name = "hudScale", Width = 150, Increment = 5,
+                Minimum = HudSizeLimits.MinimumScale, Maximum = HudSizeLimits.MaximumScale,
+                Value = QuotaHudPresentation.NormalizeScalePercent(_config.QuotaHudScalePercent) };
             _hudOpacity = new NumericUpDown { Minimum = 35, Maximum = 100, Width = 150,
                 Value = (decimal)Math.Max(35, Math.Min(100, Math.Round(_config.QuotaHudOpacity * 100))) };
-            _hudVisible = new CheckBox { Text = "显示额度浮窗", AutoSize = true, Checked = _config.QuotaHudVisible };
+            _hudVisible = new CheckBox { Text = paper ? "显示桌面浮窗" : "显示额度浮窗", AutoSize = true,
+                Checked = _config.QuotaHudVisible };
             _hudTopMost = new CheckBox { Text = "始终置顶", AutoSize = true, Checked = _config.QuotaHudTopMost };
-            panel.Controls.Add(new Label { Text = "外观", AutoSize = true }, 0, 0); panel.Controls.Add(_hudStyle, 1, 0);
-            panel.Controls.Add(new Label { Text = "大小", AutoSize = true }, 0, 1); panel.Controls.Add(_hudScale, 1, 1);
-            panel.Controls.Add(new Label { Text = "不透明度 %", AutoSize = true }, 0, 2); panel.Controls.Add(_hudOpacity, 1, 2);
-            panel.Controls.Add(_hudVisible, 1, 3); panel.Controls.Add(_hudTopMost, 1, 4);
+            int row = 0;
+            panel.Controls.Add(new Label { Text = "外观", AutoSize = true }, 0, row);
+            panel.Controls.Add(_hudStyle, 1, row++);
+            Label paperPageLabel = null;
+            if (paper)
+            {
+                _hudPaperPage = new ComboBox { Name = "hudPaperPage", DropDownStyle = ComboBoxStyle.DropDownList, Width = choiceWidth };
+                _hudPaperPage.Items.AddRange(new object[] { "固定便签", "跟随设备" });
+                _hudPaperPage.SelectedIndex = _config.PaperHudFollowBoard ? 1 : 0;
+                paperPageLabel = new Label { Text = "墨水屏内容", AutoSize = true };
+                panel.Controls.Add(paperPageLabel, 0, row);
+                panel.Controls.Add(_hudPaperPage, 1, row++);
+            }
+            var sizeLabel = new Label { Text = "大小 %", AutoSize = true };
+            var sizes = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false };
+            sizes.Controls.Add(_hudScale);
+            panel.Controls.Add(sizeLabel, 0, row);
+            panel.Controls.Add(sizes, 1, row++);
+            if (paper)
+            {
+                _hudPaperSize = new NumericUpDown { Name = "hudPaperSize", Width = 150, Increment = 10,
+                    Minimum = AppConfig.MinPaperHudSize, Maximum = AppConfig.MaxPaperHudSize,
+                    Value = AppConfig.NormalizePaperHudSize(_config.PaperHudSizePixels) };
+                sizes.Controls.Add(_hudPaperSize);
+                Action showMirrorMode = delegate
+                {
+                    bool visible = HudStyles[_hudStyle.SelectedIndex] == "paper";
+                    paperPageLabel.Visible = _hudPaperPage.Visible = _hudPaperSize.Visible = visible;
+                    _hudScale.Visible = !visible;
+                    sizeLabel.Text = visible ? "画面尺寸 px" : "大小 %";
+                };
+                showMirrorMode();
+                _hudStyle.SelectedIndexChanged += delegate { showMirrorMode(); };
+                _hudPaperPage.SelectedIndexChanged += delegate { MarkHudDirty(32); };
+                _hudPaperSize.ValueChanged += delegate { MarkHudDirty(64); };
+            }
+            panel.Controls.Add(new Label { Text = "不透明度 %", AutoSize = true }, 0, row);
+            panel.Controls.Add(_hudOpacity, 1, row++);
+            panel.Controls.Add(_hudVisible, 1, row++);
+            panel.Controls.Add(_hudTopMost, 1, row++);
             var apply = new Button { Text = "应用浮窗外观", Name = "applyHudAppearance", AutoSize = true, Padding = new Padding(12, 4, 12, 4) };
+            if (paper) PaperUiStyle.FitAction(apply);
             apply.Click += delegate
             {
                 var previous = new HudPreferences(_config);
@@ -947,21 +1142,55 @@ namespace CodexToolsHost.UI
                 try { NotifyHudSettingsChanged(); }
                 catch (Exception) { _hudSavedStatus.ForeColor = Color.Firebrick; _hudSavedStatus.Text = "配置已保存；浮窗刷新未完成，可重新打开浮窗。"; }
             };
-            panel.Controls.Add(apply, 1, 5);
-            _hudSavedStatus = new Label { AutoSize = true, Text = "像素 OLED：与设备相同的刻度和底栏；用量来源可在“用量清单”页或托盘菜单切换。",
+            panel.Controls.Add(apply, 1, row++);
+            _hudSavedStatus = new Label { AutoSize = true, Text = paper ? "" :
+                "像素 OLED：与设备相同的刻度和底栏；用量来源可在“用量清单”页或托盘菜单切换。",
                 MaximumSize = new Size(520, 0), ForeColor = Color.FromArgb(75, 88, 106) };
-            panel.Controls.Add(_hudSavedStatus, 0, 6); panel.SetColumnSpan(_hudSavedStatus, 2);
-            var preview = new HudStylePreview { Dock = DockStyle.Fill, Style = style, ChartExpanded = _config.QuotaHudChartExpanded };
+            panel.Controls.Add(_hudSavedStatus, 0, row++); panel.SetColumnSpan(_hudSavedStatus, 2);
+            var preview = new HudStylePreview(paper) { Dock = DockStyle.Fill, Style = style, ChartExpanded = _config.QuotaHudChartExpanded };
             _hudPreview = preview;
-            panel.Controls.Add(preview, 0, 7); panel.SetColumnSpan(preview, 2);
             _hudStyle.SelectedIndexChanged += delegate
-            { preview.Style = _hudStyle.SelectedIndex == 1 ? "minimal" : _hudStyle.SelectedIndex == 2 ? "classic" : _hudStyle.SelectedIndex == 3 ? "pixel" : "glass"; };
+            { preview.Style = HudStyles[_hudStyle.SelectedIndex]; };
             _hudStyle.SelectedIndexChanged += delegate { MarkHudDirty(1); };
-            _hudScale.SelectedIndexChanged += delegate { MarkHudDirty(2); };
+            _hudScale.ValueChanged += delegate { MarkHudDirty(2); };
             _hudOpacity.ValueChanged += delegate { MarkHudDirty(4); };
             _hudVisible.CheckedChanged += delegate { MarkHudDirty(8); };
             _hudTopMost.CheckedChanged += delegate { MarkHudDirty(16); };
-            return panel;
+            if (!paper)
+            {
+                panel.Controls.Add(preview, 0, row); panel.SetColumnSpan(preview, 2);
+                return panel;
+            }
+
+            panel.AutoScroll = false;
+            panel.AutoSize = true;
+            panel.Margin = new Padding(0, 0, 12, 0);
+            foreach (Control control in panel.Controls)
+            {
+                var label = control as Label;
+                if (label != null && label != _hudSavedStatus) label.Anchor = AnchorStyles.Left;
+                if (control != sizes) control.Margin = new Padding(0, 4, 5, 6);
+            }
+            sizes.Dock = DockStyle.None;
+            sizes.AutoSize = true;
+            sizes.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            sizes.Anchor = AnchorStyles.Left;
+            PaperUiStyle.WrapLabel(_hudSavedStatus, panel);
+            var content = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 330));
+            Label heading = PaperUiStyle.Heading("桌面浮窗");
+            content.Controls.Add(heading, 0, 0);
+            content.SetColumnSpan(heading, 2);
+            content.Controls.Add(panel, 0, 1);
+            var previewPane = new Panel { Dock = DockStyle.Fill, MinimumSize = new Size(0, 291), Margin = Padding.Empty,
+                Padding = new Padding(6), BackColor = _usePaperPalette ? PaperUiStyle.Surface : SystemColors.Window };
+            preview.MinimumSize = new Size(0, 279);
+            previewPane.Controls.Add(preview);
+            content.Controls.Add(previewPane, 1, 1);
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(24, 18, 24, 16) };
+            scroll.Controls.Add(content);
+            return scroll;
         }
 
         private void MarkHudDirty(int field)
@@ -982,11 +1211,16 @@ namespace CodexToolsHost.UI
             try
             {
                 string style = AppConfig.NormalizeQuotaHudStyle(_config.QuotaHudStyle);
-                if (committed || (_hudDirtyFields & 1) == 0) _hudStyle.SelectedIndex = style == "minimal" ? 1 : style == "classic" ? 2 : style == "pixel" ? 3 : 0;
-                if (committed || (_hudDirtyFields & 2) == 0) _hudScale.SelectedIndex = Array.IndexOf(new[] { 60, 75, 90, 100 }, _config.QuotaHudScalePercent);
+                if (committed || (_hudDirtyFields & 1) == 0) _hudStyle.SelectedIndex = Array.IndexOf(HudStyles, style);
+                if (committed || (_hudDirtyFields & 2) == 0)
+                    _hudScale.Value = QuotaHudPresentation.NormalizeScalePercent(_config.QuotaHudScalePercent);
                 if (committed || (_hudDirtyFields & 4) == 0) _hudOpacity.Value = (decimal)Math.Max(35, Math.Min(100, Math.Round(_config.QuotaHudOpacity * 100)));
                 if (committed || (_hudDirtyFields & 8) == 0) _hudVisible.Checked = _config.QuotaHudVisible;
                 if (committed || (_hudDirtyFields & 16) == 0) _hudTopMost.Checked = _config.QuotaHudTopMost;
+                if (_hudPaperPage != null && (committed || (_hudDirtyFields & 32) == 0))
+                    _hudPaperPage.SelectedIndex = _config.PaperHudFollowBoard ? 1 : 0;
+                if (_hudPaperSize != null && (committed || (_hudDirtyFields & 64) == 0))
+                    _hudPaperSize.Value = AppConfig.NormalizePaperHudSize(_config.PaperHudSizePixels);
                 if (_hudPreview != null) _hudPreview.ChartExpanded = _config.QuotaHudChartExpanded;
                 if (committed) _hudDirtyFields = 0;
             }
@@ -995,23 +1229,42 @@ namespace CodexToolsHost.UI
 
         private sealed class HudPreferences
         {
-            private readonly string style; private readonly int scale; private readonly double opacity;
-            private readonly bool visible, topMost;
+            private readonly string style;
+            private readonly int scale, paperSize;
+            private readonly double opacity;
+            private readonly bool visible, topMost, followBoard;
             internal HudPreferences(AppConfig config)
-            { style = config.QuotaHudStyle; scale = config.QuotaHudScalePercent; opacity = config.QuotaHudOpacity; visible = config.QuotaHudVisible; topMost = config.QuotaHudTopMost; }
+            {
+                style = config.QuotaHudStyle;
+                scale = config.QuotaHudScalePercent;
+                opacity = config.QuotaHudOpacity;
+                visible = config.QuotaHudVisible;
+                topMost = config.QuotaHudTopMost;
+                followBoard = config.PaperHudFollowBoard;
+                paperSize = config.PaperHudSizePixels;
+            }
             internal void Restore(AppConfig config)
-            { config.QuotaHudStyle = style; config.QuotaHudScalePercent = scale; config.QuotaHudOpacity = opacity; config.QuotaHudVisible = visible; config.QuotaHudTopMost = topMost; }
+            {
+                config.QuotaHudStyle = style;
+                config.QuotaHudScalePercent = scale;
+                config.QuotaHudOpacity = opacity;
+                config.QuotaHudVisible = visible;
+                config.QuotaHudTopMost = topMost;
+                config.PaperHudFollowBoard = followBoard;
+                config.PaperHudSizePixels = paperSize;
+            }
         }
 
         private void StoreHudSettings()
         {
             if ((_hudDirtyFields & 1) != 0)
-                _config.QuotaHudStyle = _hudStyle.SelectedIndex == 1 ? "minimal" : _hudStyle.SelectedIndex == 2 ? "classic" : _hudStyle.SelectedIndex == 3 ? "pixel" : "glass";
-            int index = Math.Max(0, Math.Min(3, _hudScale.SelectedIndex));
-            if ((_hudDirtyFields & 2) != 0) _config.QuotaHudScalePercent = new[] { 60, 75, 90, 100 }[index];
+                _config.QuotaHudStyle = HudStyles[_hudStyle.SelectedIndex];
+            if ((_hudDirtyFields & 2) != 0) _config.QuotaHudScalePercent = (int)_hudScale.Value;
             if ((_hudDirtyFields & 4) != 0) _config.QuotaHudOpacity = (double)_hudOpacity.Value / 100;
             if ((_hudDirtyFields & 8) != 0) _config.QuotaHudVisible = _hudVisible.Checked;
             if ((_hudDirtyFields & 16) != 0) _config.QuotaHudTopMost = _hudTopMost.Checked;
+            if ((_hudDirtyFields & 32) != 0) _config.PaperHudFollowBoard = _hudPaperPage.SelectedIndex == 1;
+            if ((_hudDirtyFields & 64) != 0) _config.PaperHudSizePixels = (int)_hudPaperSize.Value;
         }
 
         private void NotifyHudSettingsChanged()
@@ -1032,7 +1285,7 @@ namespace CodexToolsHost.UI
                 AutoScroll = true
             };
             for (int row = 0; row < 12; row++)
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, row == 10 ? 64 : 38));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, _bridge.UsesPaper ? (row >= 10 ? 48 : 29) : (row == 10 ? 64 : 38)));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -1093,6 +1346,32 @@ namespace CodexToolsHost.UI
             };
             layout.Controls.Add(protocol, 1, 11);
             FillFormColumns(layout);
+            if (_bridge.UsesPaper)
+            {
+                foreach (Control child in layout.Controls)
+                {
+                    var label = (Label)child;
+                    int row = layout.GetRow(label);
+                    if (row < 10)
+                    {
+                        label.Dock = DockStyle.Fill;
+                        label.AutoSize = false;
+                        label.TextAlign = ContentAlignment.MiddleLeft;
+                        label.AutoEllipsis = true;
+                        if (_usePaperPalette && row % 2 == 0) label.BackColor = PaperUiStyle.Surface;
+                        label.Padding = new Padding(8, 0, 4, 0);
+                        label.Margin = Padding.Empty;
+                    }
+                }
+                note.Text = "温度来自可用的硬件传感器。设备缺少相应传感器时显示为 —。";
+                protocol.Text = "设备监控协议 · PC_METRICS v3（28 字节）";
+                foreach (Label label in new[] { note, protocol })
+                {
+                    layout.SetColumn(label, 0);
+                    layout.SetColumnSpan(label, 2);
+                    PaperUiStyle.WrapLabel(label, layout);
+                }
+            }
             page.Controls.Add(layout);
             return page;
         }
@@ -1120,6 +1399,25 @@ namespace CodexToolsHost.UI
         private TabPage BuildAboutTab()
         {
             TabPage page = new TabPage("关于");
+            if (_bridge.UsesPaper)
+            {
+                var content = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(18, 14, 18, 8),
+                    ColumnCount = 1 };
+                content.Controls.Add(PaperUiStyle.Heading("CodeX Tools R0.2"));
+                foreach (string line in new[] {
+                    "Host " + typeof(SettingsForm).Assembly.GetName().Version.ToString(3) + " · .NET Framework 4.8",
+                    "通过 USB 同步墨水屏的额度、用量曲线和便签。设置保存在 %LOCALAPPDATA%\\CodexToolsHost-R02。",
+                    "硬件监控使用 LibreHardwareMonitor 0.9.6（MPL-2.0）。"
+                })
+                {
+                    var paragraph = new Label { Text = line, Margin = new Padding(0, 0, 0, 12) };
+                    PaperUiStyle.WrapLabel(paragraph, content);
+                    content.Controls.Add(paragraph);
+                }
+                page.Controls.Add(content);
+                page.AutoScroll = true;
+                return page;
+            }
             var label = new Label
             {
                 Dock = DockStyle.Fill,
@@ -1144,11 +1442,12 @@ namespace CodexToolsHost.UI
 
         private void BuildBottom()
         {
-            Panel bottom = new Panel { Dock = DockStyle.Bottom, Height = 56 };
+            var bottom = new Panel { Name = "settingsFooter", Dock = DockStyle.Bottom, Height = 56,
+                Padding = _usePaperPalette ? new Padding(0, 1, 0, 0) : Padding.Empty };
 
             Label portCaption = new Label
             {
-                Text = "串口：",
+                Text = _bridge.UsesPaper ? "串口" : "串口：",
                 AutoSize = true,
                 Left = 12,
                 Top = 19
@@ -1177,6 +1476,7 @@ namespace CodexToolsHost.UI
             Button reconnect = new Button { Text = "重新连接", Width = 80, Height = 30, Left = 245, Top = 12 };
             reconnect.Click += delegate
             {
+                if (FirmwareUpgradeInProgress) return;
                 string selectedPort = GetSelectedSerialPort();
                 _config.SerialPort = SerialPortSelection.Normalize(selectedPort);
                 try { _config.Save(); }
@@ -1200,40 +1500,66 @@ namespace CodexToolsHost.UI
                 TextAlign = ContentAlignment.MiddleLeft
             };
 
-            Button save = new Button { Text = "保存并应用", Width = 110, Height = 30 };
-            save.Left = bottom.Width - 240;
-            save.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+            Button save = new Button { Text = "保存并应用", Width = 110, Height = 30, Margin = new Padding(0, 0, 8, 0) };
             save.Click += delegate { SaveAndApply(); };
 
-            Button close = new Button { Text = "关闭", Width = 90, Height = 30 };
-            close.Left = bottom.Width - 120;
-            close.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+            Button close = new Button { Text = "关闭", Width = 76, Height = 30, Margin = Padding.Empty };
             close.Click += delegate { Close(); };
 
+            var actions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right, Width = 224, WrapContents = false,
+                FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8, 12, 16, 0)
+            };
+            actions.Controls.Add(close);
+            actions.Controls.Add(save);
+
+            if (_usePaperPalette)
+            {
+                bottom.BackColor = PaperUiStyle.Surface;
+                _portStatusLabel.ForeColor = PaperUiStyle.Muted;
+                PaperUiStyle.StyleContent(_serialPortCombo);
+                PaperUiStyle.StyleButton(refreshPorts);
+                PaperUiStyle.StyleButton(reconnect);
+                PaperUiStyle.StyleButton(close);
+                PaperUiStyle.StyleButton(save, true);
+                bottom.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    using (var pen = new Pen(PaperUiStyle.Rule))
+                        e.Graphics.DrawLine(pen, 0, 0, bottom.Width, 0);
+                };
+            }
             _bridge.StatusChanged += OnBridgeStatusChanged;
 
-            bottom.Resize += delegate
+            if (_bridge.UsesPaper)
             {
-                save.Left = bottom.ClientSize.Width - 240;
-                close.Left = bottom.ClientSize.Width - 120;
-            };
-
-            bottom.Controls.Add(portCaption);
-            bottom.Controls.Add(_serialPortCombo);
-            bottom.Controls.Add(refreshPorts);
-            bottom.Controls.Add(_portStatusLabel);
-            bottom.Controls.Add(reconnect);
-            bottom.Controls.Add(save);
-            bottom.Controls.Add(close);
+                _serialPortCombo.Width = 148;
+                _serialPortCombo.Margin = new Padding(0, 3, 8, 0);
+                portCaption.Margin = new Padding(0, 6, 8, 0);
+                PaperUiStyle.FitAction(refreshPorts);
+                PaperUiStyle.FitAction(reconnect);
+                foreach (Control control in new Control[] { refreshPorts, reconnect, _portStatusLabel })
+                    control.Margin = new Padding(0, 0, 8, 0);
+                var connection = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false,
+                    Padding = new Padding(16, 11, 0, 0) };
+                connection.Controls.AddRange(new Control[] { portCaption, _serialPortCombo, refreshPorts, reconnect, _portStatusLabel });
+                bottom.Controls.Add(connection);
+            }
+            else
+            {
+                bottom.Controls.AddRange(new Control[] { portCaption, _serialPortCombo, refreshPorts, _portStatusLabel, reconnect });
+            }
+            bottom.Controls.Add(actions);
             Controls.Add(bottom);
         }
 
         private void UpdatePortStatus()
         {
             if (_portStatusLabel == null) return;
+            string prefix = _bridge.UsesPaper ? "" : "串口: ";
             _portStatusLabel.Text = _bridge.IsDeviceConnected
-                ? "串口: " + _bridge.DevicePort + " 已连接"
-                : "串口: 未连接（自动重连中）";
+                ? prefix + _bridge.DevicePort + " 已连接"
+                : prefix + "未连接（自动重连中）";
         }
 
         private void SafeUpdatePortStatus()
@@ -1258,12 +1584,14 @@ namespace CodexToolsHost.UI
 
             RefreshSerialPortList(_config.SerialPort);
 
-            LoadBindingsToGrid(_config);
-
-            _encRotateAction.SelectedItem = _config.EncoderRotate == null
-                ? EncActionsZh[0]
-                : EnToZh(_config.EncoderRotate.Action, EncActionsZh, EncActions);
-            _encRotateParam.Text = _config.EncoderRotate == null ? "1" : _config.EncoderRotate.Param;
+            if (!_bridge.UsesPaper)
+            {
+                LoadBindingsToGrid(_config);
+                _encRotateAction.SelectedItem = _config.EncoderRotate == null
+                    ? EncActionsZh[0]
+                    : EnToZh(_config.EncoderRotate.Action, EncActionsZh, EncActions);
+                _encRotateParam.Text = _config.EncoderRotate == null ? "1" : _config.EncoderRotate.Param;
+            }
             _dsKey.Text = _config.DeepSeekApiKey;
             _dsUrl.Text = _config.DeepSeekBaseUrl;
             _dsRefresh.Value = _config.DeepSeekRefreshSeconds;
@@ -1282,20 +1610,23 @@ namespace CodexToolsHost.UI
                 ? "最近查询无错误"
                 : "最近错误: " + _bridge.OpenCodeGo.LastError;
 
-            _pageCombo.SelectedIndex = _config.DefaultOledPage == 4 ? 3 : Math.Max(0, Math.Min(2, _config.DefaultOledPage));
-            _rgbMode.SelectedItem = EnToZh(_config.Rgb.Mode, RgbModesZh, RgbModes);
-            _rgbBrightness.Value = Math.Max(0, Math.Min(255, _config.Rgb.Brightness));
-            _rgbPeriod.Value = Math.Max(100, _config.Rgb.PeriodMs);
-            _rgbCount.Value = Math.Max(1, Math.Min(16, _config.Rgb.Count));
-            _rgbColor1.Text = _config.Rgb.Color1;
-            _rgbStatusIdle.Text = _config.Rgb.StatusIdle;
-            _rgbStatusRunning.Text = _config.Rgb.StatusRunning;
-            _rgbStatusWaiting.Text = _config.Rgb.StatusWaiting;
-            _rgbStatusError.Text = _config.Rgb.StatusError;
-            _rgbStatusComplete.Text = _config.Rgb.StatusComplete;
-            _rgbStatusOffline.Text = _config.Rgb.StatusOffline;
-            if (_config.RemovedSwitchBindingMigrated)
-                _migrationNotice.Text = "旧版 DeepSeek/官方账号切换绑定已停用并改为“无”；请检查按键与旋钮设置。";
+            if (!_bridge.UsesPaper)
+            {
+                _pageCombo.SelectedIndex = _config.DefaultOledPage == 4 ? 3 : Math.Max(0, Math.Min(2, _config.DefaultOledPage));
+                _rgbMode.SelectedItem = EnToZh(_config.Rgb.Mode, RgbModesZh, RgbModes);
+                _rgbBrightness.Value = Math.Max(0, Math.Min(255, _config.Rgb.Brightness));
+                _rgbPeriod.Value = Math.Max(100, _config.Rgb.PeriodMs);
+                _rgbCount.Value = Math.Max(1, Math.Min(16, _config.Rgb.Count));
+                _rgbColor1.Text = _config.Rgb.Color1;
+                _rgbStatusIdle.Text = _config.Rgb.StatusIdle;
+                _rgbStatusRunning.Text = _config.Rgb.StatusRunning;
+                _rgbStatusWaiting.Text = _config.Rgb.StatusWaiting;
+                _rgbStatusError.Text = _config.Rgb.StatusError;
+                _rgbStatusComplete.Text = _config.Rgb.StatusComplete;
+                _rgbStatusOffline.Text = _config.Rgb.StatusOffline;
+                if (_config.RemovedSwitchBindingMigrated)
+                    _migrationNotice.Text = "旧版 DeepSeek/官方账号切换绑定已停用并改为“无”；请检查按键与旋钮设置。";
+            }
             _latestPcMetrics = _bridge.PcMetrics;
             UpdateOverview();
         }
@@ -1305,18 +1636,30 @@ namespace CodexToolsHost.UI
             RunOnUiThread(delegate { if (_tabs.SelectedIndex == 0) UpdateOverview(); });
         }
 
-        private static string FormatQuotaWindow(string label, int? minutes, int? remaining,
-            DateTimeOffset? resetsAt)
+        private static string QuotaWindowCaption(string label, int? minutes)
         {
             if (minutes.HasValue && minutes.Value > 0)
                 label = minutes.Value < 60 ? minutes.Value + " 分钟窗口"
                     : minutes.Value % 1440 == 0 ? minutes.Value / 1440 + " 天窗口"
                     : minutes.Value % 60 == 0 ? minutes.Value / 60 + " 小时窗口"
                     : minutes.Value + " 分钟窗口";
+            return label;
+        }
+
+        private static string FormatQuotaWindow(string label, int? minutes, int? remaining, DateTimeOffset? resetsAt)
+        {
             string amount = remaining.HasValue ? remaining.Value + "% 剩余" : "暂无数据";
             string reset = resetsAt.HasValue
                 ? " · 重置 " + resetsAt.Value.ToLocalTime().ToString("M月d日 HH:mm") : "";
-            return label + "：" + amount + reset;
+            return QuotaWindowCaption(label, minutes) + "：" + amount + reset;
+        }
+
+        private static void SetQuotaWindow(Label caption, Label value, Label reset, string fallback,
+            int? minutes, int? remaining, DateTimeOffset? resetsAt)
+        {
+            caption.Text = QuotaWindowCaption(fallback, minutes) + "剩余";
+            value.Text = remaining.HasValue ? remaining.Value + "%" : "—";
+            reset.Text = resetsAt.HasValue ? "重置 " + resetsAt.Value.ToLocalTime().ToString("M月d日 HH:mm") : "";
         }
 
         private void UpdateOverview()
@@ -1327,10 +1670,20 @@ namespace CodexToolsHost.UI
                 ? "尚无采样" : "采样于 " + quota.ObservedAt.ToLocalTime().ToString("M月d日 HH:mm:ss");
             _codexQuotaStatus.Text = (quota.IsStale ? "数据已过期 · " : "数据有效 · ") + observed
                 + (string.IsNullOrEmpty(quota.LastError) ? "" : " · " + quota.LastError);
-            _codexPrimaryValue.Text = FormatQuotaWindow("主窗口", quota.PrimaryWindowMinutes,
-                quota.PrimaryRemainingPercent, quota.PrimaryResetsAt);
-            _codexSecondaryValue.Text = FormatQuotaWindow("次窗口", quota.SecondaryWindowMinutes,
-                quota.SecondaryRemainingPercent, quota.SecondaryResetsAt);
+            if (_bridge.UsesPaper)
+            {
+                SetQuotaWindow(_codexPrimaryCaption, _codexPrimaryValue, _codexPrimaryReset, "主窗口",
+                    quota.PrimaryWindowMinutes, quota.PrimaryRemainingPercent, quota.PrimaryResetsAt);
+                SetQuotaWindow(_codexSecondaryCaption, _codexSecondaryValue, _codexSecondaryReset, "次窗口",
+                    quota.SecondaryWindowMinutes, quota.SecondaryRemainingPercent, quota.SecondaryResetsAt);
+            }
+            else
+            {
+                _codexPrimaryValue.Text = FormatQuotaWindow("主窗口", quota.PrimaryWindowMinutes,
+                    quota.PrimaryRemainingPercent, quota.PrimaryResetsAt);
+                _codexSecondaryValue.Text = FormatQuotaWindow("次窗口", quota.SecondaryWindowMinutes,
+                    quota.SecondaryRemainingPercent, quota.SecondaryResetsAt);
+            }
             _overviewDeviceHealth.Text = _bridge.IsDeviceConnected
                 ? _bridge.DevicePort + " 已连接" : "未连接，等待自动重连";
             _overviewProviderHealth.Text = "API 余额：" + ApiBalanceHealth()
@@ -1538,24 +1891,28 @@ namespace CodexToolsHost.UI
 
         private void SaveAndApply()
         {
+            if (FirmwareUpgradeInProgress) return;
             var previousHud = new HudPreferences(_config);
             StoreHudSettings();
             if (_mijiaPanel != null) _mijiaPanel.ApplySettings();
-            foreach (DataGridViewRow row in _grid.Rows)
+            if (!_bridge.UsesPaper)
             {
-                string key = row.Tag as string;
-                if (key == null) continue;
-                string action = ZhToEn(
-                    Convert.ToString(row.Cells["action"].Value ?? ActionNamesZh[0]),
-                    ActionNamesZh, ActionNames, "none");
-                string param = Convert.ToString(row.Cells["param"].Value ?? "");
-                if (_config.Bindings.ContainsKey(key))
-                    _config.Bindings[key] = new ActionSpec(action, param);
+                foreach (DataGridViewRow row in _grid.Rows)
+                {
+                    string key = row.Tag as string;
+                    if (key == null) continue;
+                    string action = ZhToEn(
+                        Convert.ToString(row.Cells["action"].Value ?? ActionNamesZh[0]),
+                        ActionNamesZh, ActionNames, "none");
+                    string param = Convert.ToString(row.Cells["param"].Value ?? "");
+                    if (_config.Bindings.ContainsKey(key))
+                        _config.Bindings[key] = new ActionSpec(action, param);
+                }
+                _config.EncoderRotate = new ActionSpec(
+                    ZhToEn(Convert.ToString(_encRotateAction.SelectedItem ?? EncActionsZh[0]),
+                           EncActionsZh, EncActions, "volume"),
+                    _encRotateParam.Text.Trim());
             }
-            _config.EncoderRotate = new ActionSpec(
-                ZhToEn(Convert.ToString(_encRotateAction.SelectedItem ?? EncActionsZh[0]),
-                       EncActionsZh, EncActions, "volume"),
-                _encRotateParam.Text.Trim());
             _config.SerialPort = SerialPortSelection.Normalize(GetSelectedSerialPort());
             _config.DeepSeekApiKey = _dsKey.Text.Trim();
             _config.DeepSeekBaseUrl = _dsUrl.Text.Trim();
@@ -1564,20 +1921,23 @@ namespace CodexToolsHost.UI
             _config.OpenCodeGoApiKey = _goKey.Text.Trim();
             _config.OpenCodeGoRefreshSeconds = (int)_goRefresh.Value;
             _config.QuotaDisplaySource = CurrentQuotaDisplaySource();
-            _config.DefaultOledPage = _pageCombo.SelectedIndex == 3 ? 4 : Math.Max(0, Math.Min(2, _pageCombo.SelectedIndex));
-            _config.Rgb.Mode = ZhToEn(
-                Convert.ToString(_rgbMode.SelectedItem ?? RgbModesZh[0]),
-                RgbModesZh, RgbModes, "status");
-            _config.Rgb.Brightness = (int)_rgbBrightness.Value;
-            _config.Rgb.PeriodMs = (int)_rgbPeriod.Value;
-            _config.Rgb.Count = (int)_rgbCount.Value;
-            _config.Rgb.Color1 = _rgbColor1.Text.Trim();
-            _config.Rgb.StatusIdle = _rgbStatusIdle.Text.Trim();
-            _config.Rgb.StatusRunning = _rgbStatusRunning.Text.Trim();
-            _config.Rgb.StatusWaiting = _rgbStatusWaiting.Text.Trim();
-            _config.Rgb.StatusError = _rgbStatusError.Text.Trim();
-            _config.Rgb.StatusComplete = _rgbStatusComplete.Text.Trim();
-            _config.Rgb.StatusOffline = _rgbStatusOffline.Text.Trim();
+            if (!_bridge.UsesPaper)
+            {
+                _config.DefaultOledPage = _pageCombo.SelectedIndex == 3 ? 4 : Math.Max(0, Math.Min(2, _pageCombo.SelectedIndex));
+                _config.Rgb.Mode = ZhToEn(
+                    Convert.ToString(_rgbMode.SelectedItem ?? RgbModesZh[0]),
+                    RgbModesZh, RgbModes, "status");
+                _config.Rgb.Brightness = (int)_rgbBrightness.Value;
+                _config.Rgb.PeriodMs = (int)_rgbPeriod.Value;
+                _config.Rgb.Count = (int)_rgbCount.Value;
+                _config.Rgb.Color1 = _rgbColor1.Text.Trim();
+                _config.Rgb.StatusIdle = _rgbStatusIdle.Text.Trim();
+                _config.Rgb.StatusRunning = _rgbStatusRunning.Text.Trim();
+                _config.Rgb.StatusWaiting = _rgbStatusWaiting.Text.Trim();
+                _config.Rgb.StatusError = _rgbStatusError.Text.Trim();
+                _config.Rgb.StatusComplete = _rgbStatusComplete.Text.Trim();
+                _config.Rgb.StatusOffline = _rgbStatusOffline.Text.Trim();
+            }
 
             try { _config.Save(); }
             catch (Exception)
@@ -1591,6 +1951,8 @@ namespace CodexToolsHost.UI
             _bridge.ApplyDeviceConfig();
             _portStatusLabel.Text = "配置已保存；设备配置将在连接可用时下发。";
         }
+
+        internal bool FirmwareUpgradeInProgress { get { return _firmwarePanel != null && _firmwarePanel.IsBusy; } }
 
         private void PickColor(TextBox target)
         {

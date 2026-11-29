@@ -53,14 +53,19 @@ namespace CodexToolsHost.Model
     {
         public const string DefaultFileName = "CodexToolsHost.json";
         public const string AutoPort = "auto";
-        private static readonly int[] AllowedQuotaHudScalePercents = { 60, 75, 90, 100 };
+        private const int StandardConfigVersion = 11;
+        private const int PaperConfigVersion = 13;
+        private const int PixelProfileVersion = 12;
+        internal const int MinPaperHudSize = 200, MaxPaperHudSize = 400;
         private readonly object _saveSync = new object();
+        private readonly bool _paperProfile;
 
-        private AppConfig(string configPath, bool usesFallback)
+        private AppConfig(string configPath, bool usesFallback, bool paperProfile = false)
         {
             ConfigPath = configPath;
             UsesFallbackPath = usesFallback;
-            ConfigVersion = 11;
+            _paperProfile = paperProfile;
+            ConfigVersion = paperProfile ? PaperConfigVersion : StandardConfigVersion;
             SerialPort = "COM7";
             CodexRefreshSeconds = 30;
             DeepSeekApiKey = "";
@@ -78,10 +83,11 @@ namespace CodexToolsHost.Model
             /* 与当前联调配置同步；串口和密钥保留为可移植/非敏感默认值。 */
             EncoderRotate = new ActionSpec("cycleOled", "1");
             QuotaHudVisible = true;
-            QuotaHudScalePercent = 75;
+            QuotaHudScalePercent = paperProfile ? 60 : 75;
             QuotaHudOpacity = 0.90d;
             QuotaHudTopMost = true;
             QuotaHudStyle = "pixel";
+            PaperHudSizePixels = MinPaperHudSize;
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
             UpdateChecksEnabled = true;
@@ -106,11 +112,16 @@ namespace CodexToolsHost.Model
             if (string.Equals(value, "glass", StringComparison.OrdinalIgnoreCase)) return "glass";
             if (string.Equals(value, "minimal", StringComparison.OrdinalIgnoreCase)) return "minimal";
             if (string.Equals(value, "classic", StringComparison.OrdinalIgnoreCase)) return "classic";
-            if (string.Equals(value, "pixel", StringComparison.OrdinalIgnoreCase)) return "pixel";
+            if (string.Equals(value, "paper", StringComparison.OrdinalIgnoreCase)) return "paper";
             return "pixel";
         }
         public static string NormalizeUsageScope(string value)
         { return string.Equals(value, "account", StringComparison.OrdinalIgnoreCase) ? "account" : "local"; }
+
+        internal static int NormalizePaperHudSize(int pixels)
+        {
+            return Math.Max(MinPaperHudSize, Math.Min(MaxPaperHudSize, pixels));
+        }
 
         public string ConfigPath { get; private set; }
         public bool UsesFallbackPath { get; private set; }
@@ -137,6 +148,8 @@ namespace CodexToolsHost.Model
         public double QuotaHudOpacity { get; set; }
         public bool QuotaHudTopMost { get; set; }
         public string QuotaHudStyle { get; set; }
+        public bool PaperHudFollowBoard { get; set; }
+        public int PaperHudSizePixels { get; set; }
         public bool QuotaHudChartExpanded { get; set; }
         public string UsageDisplayScope { get; set; }
         public bool UpdateChecksEnabled { get; set; }
@@ -187,6 +200,16 @@ namespace CodexToolsHost.Model
             return config;
         }
 
+        public static AppConfig LoadR02(string localAppDataDirectory)
+        {
+            string directory = Path.Combine(localAppDataDirectory, "CodexToolsHost-R02");
+            Directory.CreateDirectory(directory);
+            var config = new AppConfig(Path.Combine(directory, DefaultFileName), true, true);
+            config.SerialPort = AutoPort;
+            config.ReadExistingFile();
+            return config;
+        }
+
         public void Save()
         {
             lock (_saveSync) SaveCore();
@@ -194,7 +217,7 @@ namespace CodexToolsHost.Model
 
         private void SaveCore()
         {
-            ConfigVersion = 11;
+            ConfigVersion = _paperProfile ? PaperConfigVersion : StandardConfigVersion;
             SerialPort = SerialPortSelection.Normalize(SerialPort);
             if (CodexRefreshSeconds < 10) CodexRefreshSeconds = 30;
             if (DeepSeekRefreshSeconds < 30) DeepSeekRefreshSeconds = 300;
@@ -202,8 +225,8 @@ namespace CodexToolsHost.Model
                 OpenCodeGoRefreshSeconds = 300;
             QuotaDisplaySource = NormalizeQuotaDisplaySource(QuotaDisplaySource);
             QuotaHudStyle = NormalizeQuotaHudStyle(QuotaHudStyle);
-            if (Array.IndexOf(AllowedQuotaHudScalePercents, QuotaHudScalePercent) < 0)
-                QuotaHudScalePercent = 75;
+            if (!HudSizeLimits.ContainsScale(QuotaHudScalePercent))
+                QuotaHudScalePercent = _paperProfile ? 60 : 75;
             if (double.IsNaN(QuotaHudOpacity) || double.IsInfinity(QuotaHudOpacity)
                 || QuotaHudOpacity < 0.35d || QuotaHudOpacity > 1.0d)
                 QuotaHudOpacity = 0.90d;
@@ -232,6 +255,12 @@ namespace CodexToolsHost.Model
             values["quotaHudOpacity"] = QuotaHudOpacity;
             values["quotaHudTopMost"] = QuotaHudTopMost;
             values["quotaHudStyle"] = QuotaHudStyle;
+            if (_paperProfile)
+            {
+                PaperHudSizePixels = NormalizePaperHudSize(PaperHudSizePixels);
+                values["paperHudFollowBoard"] = PaperHudFollowBoard;
+                values["paperHudSizePixels"] = PaperHudSizePixels;
+            }
             values["quotaHudChartExpanded"] = QuotaHudChartExpanded;
             values["usageDisplayScope"] = NormalizeUsageScope(UsageDisplayScope);
             values["updateChecksEnabled"] = UpdateChecksEnabled;
@@ -321,7 +350,7 @@ namespace CodexToolsHost.Model
             }
             catch (Exception) { return; }
 
-            SerialPort = SerialPortSelection.Normalize(ReadString(values, "serialPort") ?? "COM7");
+            SerialPort = SerialPortSelection.Normalize(ReadString(values, "serialPort") ?? SerialPort);
             int? crs = ReadInt(values, "codexRefreshSeconds");
             if (crs.HasValue && crs.Value >= 10) CodexRefreshSeconds = crs.Value;
             DeepSeekApiKey = ReadString(values, "deepSeekApiKey") ?? "";
@@ -355,8 +384,8 @@ namespace CodexToolsHost.Model
                 }
                 else DefaultOledPage = page.Value == 4 ? 4 : Math.Min(2, page.Value);
             }
-            NeedsSave = loadedVersion != 11;
-            ConfigVersion = 11;
+            ConfigVersion = _paperProfile ? PaperConfigVersion : StandardConfigVersion;
+            NeedsSave = loadedVersion != ConfigVersion;
             int? oa = ReadInt(values, "oledAddress");
             if (oa.HasValue && (oa.Value == 0 || oa.Value == 0x3C || oa.Value == 0x3D)) OledAddress = oa.Value;
             int? od = ReadInt(values, "oledDriver");
@@ -368,8 +397,7 @@ namespace CodexToolsHost.Model
             else if (legacyApiVisible.HasValue) QuotaHudVisible = legacyApiVisible.Value;
             int? hudScale = ReadInt(values, "quotaHudScalePercent");
             if (!hudScale.HasValue) hudScale = ReadInt(values, "scalePercent");
-            if (hudScale.HasValue
-                && Array.IndexOf(AllowedQuotaHudScalePercents, hudScale.Value) >= 0)
+            if (hudScale.HasValue && HudSizeLimits.ContainsScale(hudScale.Value))
                 QuotaHudScalePercent = hudScale.Value;
             double? hudOpacity = ReadDouble(values, "quotaHudOpacity");
             if (!hudOpacity.HasValue) hudOpacity = ReadDouble(values, "opacity");
@@ -380,6 +408,14 @@ namespace CodexToolsHost.Model
             if (!hudTopMost.HasValue) hudTopMost = ReadBool(values, "topMost");
             if (hudTopMost.HasValue) QuotaHudTopMost = hudTopMost.Value;
             QuotaHudStyle = NormalizeQuotaHudStyle(ReadString(values, "quotaHudStyle"));
+            if (_paperProfile && loadedVersion < PixelProfileVersion && QuotaHudStyle == "glass")
+                QuotaHudStyle = "pixel";
+            if (!_paperProfile && QuotaHudStyle == "paper") QuotaHudStyle = "pixel";
+            if (_paperProfile)
+            {
+                PaperHudFollowBoard = ReadBool(values, "paperHudFollowBoard") ?? false;
+                PaperHudSizePixels = NormalizePaperHudSize(ReadInt(values, "paperHudSizePixels") ?? PaperHudSizePixels);
+            }
             QuotaHudChartExpanded = ReadBool(values, "quotaHudChartExpanded") ?? true;
             UsageDisplayScope = NormalizeUsageScope(ReadString(values, "usageDisplayScope"));
             UpdateChecksEnabled = ReadBool(values, "updateChecksEnabled") ?? true;

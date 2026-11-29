@@ -11,6 +11,7 @@ namespace CodexToolsHost.Protocol
         private const int HeartbeatPeriodMs = 2500;
         private const int HeartbeatMissLimit = 2;
         private readonly object _sync = new object();
+        private readonly bool _requireR02;
         private string _preferredPort;
         private string _lastVerifiedPort;
         private SerialPort _port;
@@ -25,6 +26,7 @@ namespace CodexToolsHost.Protocol
         private bool _verified;
         private bool _gotPong;
         private byte[] _expectedPong;
+        private R02DeviceInfo _candidateIdentity;
         private readonly SerialHeartbeatTracker _heartbeat =
             new SerialHeartbeatTracker(HeartbeatMissLimit);
         private readonly Dictionary<string, DateTime> _failedPorts = new Dictionary<string, DateTime>();
@@ -40,8 +42,14 @@ namespace CodexToolsHost.Protocol
         }
 
         public SerialLink(string preferredPort)
+            : this(preferredPort, false)
+        {
+        }
+
+        public SerialLink(string preferredPort, bool requireR02)
         {
             _preferredPort = SerialPortSelection.Normalize(preferredPort);
+            _requireR02 = requireR02;
         }
 
         public string PortName { get; private set; }
@@ -88,7 +96,7 @@ namespace CodexToolsHost.Protocol
             Interlocked.Increment(ref _scanGeneration);
             if (_scanTimer != null) _scanTimer.Change(Timeout.Infinite, Timeout.Infinite);
             if (_pingTimer != null) _pingTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            HandleDisconnect(null, true);
+            HandleDisconnect(null, false);
         }
 
         /* 断开当前连接并立即触发一次扫描（自动重连仍由定时器兜底） */
@@ -198,11 +206,13 @@ namespace CodexToolsHost.Protocol
         private bool TryOpenAndVerify(string port, int generation)
         {
             SerialPort candidate = null;
-            bool opened = false;
+            bool opened = false, assigned = false;
             string stage = "打开串口";
             try
             {
                 ThrowIfScanStale(generation);
+                string usbSerial = _requireR02 ? R02DeviceInfo.FindWindowsSerial(port) : null;
+                if (_requireR02 && usbSerial == null) return false;
                 candidate = new SerialPort(port, 115200, Parity.None, 8, StopBits.One)
                 {
                     ReadTimeout = 200,
@@ -222,6 +232,7 @@ namespace CodexToolsHost.Protocol
                         || _port != null)
                         throw new OperationCanceledException();
                     _port = candidate;
+                    assigned = true;
                     _verified = false;
                     _connectionEpoch++;
                     _rxBuffer.Clear();
@@ -240,15 +251,21 @@ namespace CodexToolsHost.Protocol
                         ThrowIfScanStaleLocked(generation, candidate);
                         _expectedPong = (byte[])ts.Clone();
                         _gotPong = false;
+                        _candidateIdentity = null;
                         byte[] frame = FrameCodec.Encode(FrameCodec.MsgPing, ts);
                         candidate.Write(frame, 0, frame.Length);
+                        if (_requireR02)
+                        {
+                            frame = FrameCodec.Encode(FrameCodec.MsgCfgReq, null);
+                            candidate.Write(frame, 0, frame.Length);
+                        }
                     }
                     for (int i = 0; i < 10; i++)
                     {
                         ThrowIfScanStale(generation, candidate);
                         lock (_sync)
                         {
-                            if (_gotPong) break;
+                            if (_gotPong && HasExpectedIdentity(usbSerial)) break;
                         }
                         Thread.Sleep(50);
                     }
@@ -257,7 +274,7 @@ namespace CodexToolsHost.Protocol
                         if (IsScanCurrentLocked(generation)
                             && ReferenceEquals(_port, candidate)
                             && IsPortOpen(candidate)
-                            && _gotPong)
+                            && _gotPong && HasExpectedIdentity(usbSerial))
                         {
                             _verified = true;
                             PortName = port;
@@ -270,11 +287,11 @@ namespace CodexToolsHost.Protocol
                         }
                     }
                 }
-                throw new InvalidOperationException("未收到设备应答");
+                throw new InvalidOperationException(_requireR02 ? "未收到匹配的 R0.2 应答" : "未收到设备应答");
             }
             catch (OperationCanceledException)
             {
-                CleanupCandidate(candidate);
+                CleanupCandidate(candidate, assigned);
                 return false;
             }
             catch (Exception ex)
@@ -291,10 +308,15 @@ namespace CodexToolsHost.Protocol
                     /* 已打开但设备尚未响应：允许下一轮快速重试。 */
                     lock (_failedPorts) { _failedPorts[port] = DateTime.UtcNow.AddSeconds(2); }
                 }
-                CleanupCandidate(candidate);
+                CleanupCandidate(candidate, assigned);
                 RaiseStatus(port + " " + stage + "失败: " + ex.Message);
                 return false;
             }
+        }
+
+        private bool HasExpectedIdentity(string usbSerial)
+        {
+            return !_requireR02 || (_candidateIdentity != null && _candidateIdentity.Serial == usbSerial);
         }
 
         private void OnDataReceived(object sender, SerialDataReceivedEventArgs e)
@@ -351,6 +373,8 @@ namespace CodexToolsHost.Protocol
                     if (IsMatchingPong(_expectedPong, payload)) _gotPong = true;
                     _heartbeat.AcceptPong(payload);
                 }
+                if (_requireR02 && !_verified && type == FrameCodec.MsgInfo)
+                    _candidateIdentity = R02DeviceInfo.Parse(payload);
                 publish = _verified;
             }
             if (!publish) return;
@@ -510,13 +534,14 @@ namespace CodexToolsHost.Protocol
             }
         }
 
-        private void CleanupCandidate(SerialPort candidate)
+        private void CleanupCandidate(SerialPort candidate, bool assigned)
         {
             if (candidate == null) return;
             lock (_sync)
             {
-                if (ReferenceEquals(_port, candidate))
+                if (assigned)
                 {
+                    if (!ReferenceEquals(_port, candidate)) return;
                     _port = null;
                     _verified = false;
                     _connectionEpoch++;
@@ -552,7 +577,6 @@ namespace CodexToolsHost.Protocol
         private static void CloseAndDispose(SerialPort port)
         {
             if (port == null) return;
-            try { port.Close(); } catch (Exception) { }
             try { port.Dispose(); } catch (Exception) { }
         }
     }

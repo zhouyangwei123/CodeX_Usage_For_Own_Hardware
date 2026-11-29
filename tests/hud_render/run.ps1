@@ -14,8 +14,8 @@ if($Baseline){
 }
 $src=Join-Path $repo 'host\src'
 if($Lifecycle){
-    $sources=@('Actions','Core','Model','Monitor','Mijia','Protocol','Quota','Usage','Updates') | ForEach-Object {Get-ChildItem -LiteralPath (Join-Path $src $_) -Filter '*.cs' -Recurse | ForEach-Object FullName}
-    $sources+=@('UI\QuotaHudForm.cs','UI\HudDesktopLayer.cs','UI\QuotaHudActivity.cs','UI\QuotaHudRenderer.cs','UI\QuotaHudActivityRenderer.cs','UI\OledPixelRenderer.cs','UI\QuotaHudPresentation.cs','Tests\FakeSources.cs') | ForEach-Object {Join-Path $src $_}
+    $sources=@('Actions','Core','Model','Monitor','Mijia','Paper','Protocol','Quota','Usage','Updates') | ForEach-Object {Get-ChildItem -LiteralPath (Join-Path $src $_) -Filter '*.cs' -Recurse | ForEach-Object FullName}
+    $sources+=@('UI\QuotaHudForm.cs','UI\HudDesktopLayer.cs','UI\QuotaHudActivity.cs','UI\QuotaHudRenderer.cs','UI\QuotaHudActivityRenderer.cs','UI\OledPixelRenderer.cs','UI\PaperHudRenderer.cs','UI\QuotaHudPresentation.cs','Tests\FakeSources.cs') | ForEach-Object {Join-Path $src $_}
     if(Test-Path -LiteralPath "$src\UI\LayeredWindowSurface.cs"){$sources+="$src\UI\LayeredWindowSurface.cs"}
     $sources+=Join-Path $PSScriptRoot 'Lifecycle.cs'
     $refs+='/r:System.Management.dll','/r:System.Web.Extensions.dll'
@@ -28,7 +28,7 @@ if($Lifecycle){
     & "$output\hud-lifecycle.exe" $output
     exit $LASTEXITCODE
 }
-$sources=@('UI\QuotaHudRenderer.cs','UI\QuotaHudPresentation.cs','Model\QuotaSnapshot.cs','Model\OpenCodeGoQuotaSnapshot.cs') | ForEach-Object {Join-Path $src $_}
+$sources=@('UI\QuotaHudRenderer.cs','UI\QuotaHudPresentation.cs','Model\HudSizeLimits.cs','Model\QuotaSnapshot.cs','Model\OpenCodeGoQuotaSnapshot.cs') | ForEach-Object {Join-Path $src $_}
 $surface=Join-Path $src 'UI\LayeredWindowSurface.cs'
 if(Test-Path -LiteralPath $surface){$sources+=$surface}
 $sources+=Join-Path $PSScriptRoot 'Runner.cs'

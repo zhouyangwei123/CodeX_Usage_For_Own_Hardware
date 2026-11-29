@@ -1,0 +1,224 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using ThreadMonitor = System.Threading.Monitor;
+using CodexToolsHost.Protocol;
+
+namespace CodexToolsHost.Paper
+{
+    public sealed class PaperStatus
+    {
+        public byte Selected { get; private set; }
+        public byte Rendered { get; private set; }
+        public bool DisplayFault { get; private set; }
+        public byte AvailablePages { get; private set; }
+        public uint RenderedCrc { get; private set; }
+
+        internal PaperStatus(byte[] data)
+        {
+            Selected = data[0];
+            Rendered = data[1];
+            DisplayFault = data[2] != 0;
+            AvailablePages = data[3];
+            RenderedCrc = BitConverter.ToUInt32(data, 4);
+        }
+    }
+
+    public sealed class PaperStartupState
+    {
+        public string Text { get; private set; }
+        public uint ImageCrc { get; private set; }
+
+        internal PaperStartupState(string text, uint imageCrc)
+        {
+            Text = text;
+            ImageCrc = imageCrc;
+        }
+    }
+
+    public sealed class PaperClient : IDisposable
+    {
+        public const byte StartupPage = 3;
+        private const int StartupMetadataBytes = 128;
+        private static readonly Encoding StartupEncoding = new UTF8Encoding(false, true);
+        private readonly IDeviceLink _link;
+        private readonly Func<bool> _ready;
+        private readonly object _transfer = new object(), _response = new object();
+        private ushort _transaction, _wantedId;
+        private byte _wantedType;
+        private byte[] _ack;
+        private int _connection;
+        private bool _disposed;
+        private PaperStatus _status;
+        private PaperStartupState _startup;
+
+        public PaperClient(IDeviceLink link, Func<bool> ready = null)
+        {
+            _link = link;
+            _ready = ready ?? (() => link.IsConnected);
+            _link.FrameReceived += Receive;
+            _link.Disconnected += Reset;
+        }
+
+        public PaperStatus Status { get { lock (_response) return _status; } }
+        public PaperStartupState Startup { get { lock (_response) return _startup; } }
+
+        public bool Query()
+        {
+            return _ready() && _link.Send(FrameCodec.MsgPaperQuery, null);
+        }
+
+        public bool QueryStartup()
+        {
+            return _ready() && _link.Send(FrameCodec.MsgPaperStartupQuery, null);
+        }
+
+        public uint SendPage(byte page, byte[] bitmap, bool show)
+        {
+            if (page > 2 || (show && page != 2) || bitmap == null || bitmap.Length != PaperRender.ByteCount)
+                throw new ArgumentException("Invalid R0.2 paper page");
+            return SendPayload(page, bitmap, show);
+        }
+
+        public uint SendStartup(byte[] bitmap, string text)
+        {
+            if (bitmap == null || bitmap.Length != PaperRender.ByteCount)
+                throw new ArgumentException("Invalid R0.2 startup bitmap");
+            byte[] encoded = StartupEncoding.GetBytes(PaperRender.NormalizeStartupText(text));
+            var record = new byte[PaperRender.ByteCount + StartupMetadataBytes];
+            Array.Copy(bitmap, record, bitmap.Length);
+            record[bitmap.Length] = (byte)encoded.Length;
+            Array.Copy(encoded, 0, record, bitmap.Length + 1, encoded.Length);
+            SendPayload(StartupPage, record, false);
+            return Crc32(bitmap);
+        }
+
+        private uint SendPayload(byte page, byte[] bitmap, bool show)
+        {
+            lock (_transfer)
+            {
+                int connection;
+                lock (_response) connection = _connection;
+                uint crc = Crc32(bitmap);
+                ushort id = ++_transaction;
+                byte[] begin = { page, (byte)(show ? 1 : 0), (byte)id, (byte)(id >> 8), 0, 0, 0, 0 };
+                Array.Copy(BitConverter.GetBytes(crc), 0, begin, 4, 4);
+                Exchange(FrameCodec.MsgPaperBegin, begin, id, 0, connection);
+                for (int offset = 0; offset < bitmap.Length;)
+                {
+                    int count = Math.Min(FrameCodec.MaxPayload - 4, bitmap.Length - offset);
+                    var chunk = new byte[count + 4];
+                    chunk[0] = (byte)id;
+                    chunk[1] = (byte)(id >> 8);
+                    chunk[2] = (byte)offset;
+                    chunk[3] = (byte)(offset >> 8);
+                    Array.Copy(bitmap, offset, chunk, 4, count);
+                    offset += count;
+                    Exchange(FrameCodec.MsgPaperData, chunk, id, offset, connection);
+                }
+                Exchange(FrameCodec.MsgPaperEnd, BitConverter.GetBytes(id), id, bitmap.Length, connection);
+                return crc;
+            }
+        }
+
+        private void Exchange(byte type, byte[] data, ushort id, int offset, int connection)
+        {
+            lock (_response)
+            {
+                CheckConnection(connection);
+                _wantedType = type;
+                _wantedId = id;
+                _ack = null;
+            }
+            if (!_link.Send(type, data)) throw new IOException("墨水屏已断开。");
+            var wait = Stopwatch.StartNew();
+            byte[] reply;
+            lock (_response)
+            {
+                while (_ack == null && wait.ElapsedMilliseconds < 2500)
+                {
+                    CheckConnection(connection);
+                    ThreadMonitor.Wait(_response, Math.Max(1, 2500 - (int)wait.ElapsedMilliseconds));
+                }
+                CheckConnection(connection);
+                reply = _ack;
+                _wantedType = 0;
+            }
+            if (reply == null) throw new IOException("墨水屏同步超时。");
+            if (reply[1] == 4) throw new IOException("板载 Flash 保存画面失败。");
+            if (reply[1] != 0 || BitConverter.ToUInt16(reply, 4) != offset)
+                throw new IOException("墨水屏拒绝了这次画面传输。");
+        }
+
+        private void CheckConnection(int connection)
+        {
+            if (_disposed || connection != _connection || !_ready())
+                throw new IOException("墨水屏当前无法同步。");
+        }
+
+        private void Receive(byte type, byte[] data)
+        {
+            lock (_response)
+            {
+                if (_disposed) return;
+                if (type == FrameCodec.MsgPaperStatus && data.Length == 8)
+                    _status = new PaperStatus(data);
+                else if (type == FrameCodec.MsgPaperStartupText && data.Length >= 4 &&
+                         data.Length <= 4 + PaperRender.StartupTextMaxBytes)
+                {
+                    try
+                    {
+                        string value = data.Length == 4 ? PaperRender.DefaultStartupText :
+                            StartupEncoding.GetString(data, 4, data.Length - 4);
+                        uint crc = BitConverter.ToUInt32(data, 0);
+                        if (_startup == null || _startup.ImageCrc != crc || _startup.Text != value)
+                            _startup = new PaperStartupState(value, crc);
+                    }
+                    catch (DecoderFallbackException) { }
+                }
+                else if (type == FrameCodec.MsgAck && data.Length == 6 &&
+                         data[0] == _wantedType && BitConverter.ToUInt16(data, 2) == _wantedId)
+                {
+                    _ack = data;
+                    ThreadMonitor.PulseAll(_response);
+                }
+            }
+        }
+
+        private void Reset()
+        {
+            lock (_response)
+            {
+                ++_connection;
+                _status = null;
+                _startup = null;
+                _wantedType = 0;
+                ThreadMonitor.PulseAll(_response);
+            }
+        }
+
+        public static uint Crc32(byte[] data)
+        {
+            uint crc = 0xffffffffu;
+            foreach (byte b in data)
+            {
+                crc ^= b;
+                for (int bit = 0; bit < 8; ++bit)
+                    crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0u);
+            }
+            return ~crc;
+        }
+
+        public void Dispose()
+        {
+            _link.FrameReceived -= Receive;
+            _link.Disconnected -= Reset;
+            lock (_response)
+            {
+                _disposed = true;
+                ThreadMonitor.PulseAll(_response);
+            }
+        }
+    }
+}

@@ -24,12 +24,19 @@ namespace CodexToolsHost.Protocol
         public const byte MsgEnterDfu = 0x0C;
         public const byte MsgOledUsage = 0x0D;
         public const byte MsgAccountUsage = 0x0E;
+        public const byte MsgPaperBegin = 0x20;
+        public const byte MsgPaperData = 0x21;
+        public const byte MsgPaperEnd = 0x22;
+        public const byte MsgPaperQuery = 0x23;
+        public const byte MsgPaperStartupQuery = 0x24;
 
         public const byte MsgInfo = 0x81;
         public const byte MsgEvtButton = 0x82;
         public const byte MsgEvtEncoder = 0x83;
         public const byte MsgAck = 0x84;
         public const byte MsgPong = 0x85;
+        public const byte MsgPaperStatus = 0x86;
+        public const byte MsgPaperStartupText = 0x87;
 
         public static byte Crc8(byte[] data, int start, int count)
         {

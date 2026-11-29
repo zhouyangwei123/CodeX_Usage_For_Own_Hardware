@@ -75,7 +75,7 @@ internal static class TokenHudTests
             foreach(int scale in new[]{60,75,90,100})
             foreach(bool expanded in new[]{true,false})
             {
-                var canonical=(Size)sizeMethod.Invoke(renderer,new object[]{expanded});
+                var canonical=(Size)sizeMethod.Invoke(renderer,new object[]{expanded,false});
                 var size=new Size((int)Math.Round(canonical.Width*scale/100d),(int)Math.Round(canonical.Height*scale/100d));
                 using(var bitmap=(Bitmap)render.Invoke(renderer,new object[]{size,quota,style,0f,false,"GO 5h余100% 7d余60%\r\n月余42% 5h→02:12:34","↑128K ↓1.2M",false,true,true,false,activity,expanded}))
                 {
@@ -115,8 +115,8 @@ internal static class TokenHudTests
                     }
                     foreach(int scale in new[]{60,75,90,100}){
                         config.QuotaHudScalePercent=scale;form.ApplyDisplaySettings();form.Location=new Point(-20000,-20000);
-                        Rectangle hit=(Rectangle)toggle.Invoke(renderer,null);
-                        Size canonical=(Size)sizeMethod.Invoke(renderer,new object[]{true});
+                        Rectangle hit=(Rectangle)toggle.Invoke(renderer,new object[]{false});
+                        Size canonical=(Size)sizeMethod.Invoke(renderer,new object[]{true,false});
                         Point client=new Point((hit.Left+hit.Width/2)*form.ClientSize.Width/canonical.Width,(hit.Top+hit.Height/2)*form.ClientSize.Height/canonical.Height);
                         Point screen=form.PointToScreen(client);long packed=((long)(ushort)screen.Y<<16)|(ushort)screen.X;
                         Check(SendMessage(form.Handle,0x84,IntPtr.Zero,new IntPtr(packed))==new IntPtr(1),"Scaled toggle is a client hit, not drag");

@@ -13,7 +13,11 @@ namespace CodexToolsHost.UI
     internal static class OledPixelRenderer
     {
         internal const int FramePadding = 4;
-        internal static Size LogicalSize(bool expanded) { return new Size(136, expanded ? 72 : 36); }
+        private const int GeminiRowHeight = 10;
+        internal static Size LogicalSize(bool expanded, bool withGemini = false)
+        {
+            return new Size(136, (expanded ? 72 : 36) + (withGemini ? GeminiRowHeight : 0));
+        }
         private const string FontBytes = "AAAAAAAAAF8AAAAHAAcAFH8UfxQkKn8qEiMTCGRiNklVIlAABQMAAAAcIkEAAEEiHAAUCD4IFAgIPggIAFAwAAAICAgICABgYAAAIBAIBAI+UUlFPgBCf0AAQmFRSUYhQUVLMRgUEn8QJ0VFRTk8SklJMAFxCQUDNklJSTYGSUkpHgA2NgAAAFY2AAAIFCJBABQUFBQUAEEiFAgCAVEJBjJJeUE+fhEREX5/SUlJNj5BQUEif0FBIhx/SUlJQX8JCQkBPkFJSXp/CAgIfwBBf0EAIEBBPwF/CBQiQX9AQEBAfwIMAn9/BAgQfz5BQUE+fwkJCQY+QVEhXn8JGSlGRklJSTEBAX8BAT9AQEA/HyBAIB8/QDhAP2MUCBRjBwhwCAdhUUlFQwB/QUEAAgQIECAAQUF/AAQCAQIEQEBAQEAAAQIEACBUVFR4f0hERDg4REREIDhEREh/OFRUVBgIfgkBAgxSUlI+fwgEBHgARH1AACBARD0AfxAoRAAAQX9AAHwEGAR4fAgEBHg4REREOHwUFBQICBQUGHx8CAQECEhUVFQgBD9EQCA8QEAgfBwgQCAcPEAwQDxEKBAoRAxQUFA8RGRUTEQACDZBAAAAfwAAAEE2CAAIBAgQCD5BQUE+";
         private const string SmallBytes = "HxEfEh8QHRUXFRUfBwQfFxUdHxUdAQEfHxUfFxUfHwoRHwYfHxEdABAABAQEAh8CCB8IAAAAHgUeHwUHER8RGAQDHgIeHwQYDBIfHxAQAR8BHwUBHwIfHxURABcA";
         private static readonly byte[] Font = Convert.FromBase64String(FontBytes);
@@ -102,30 +106,47 @@ namespace CodexToolsHost.UI
             surface.Text(2, 56, speed == null ? "--/s" : speed.CompactText());
             return bits;
         }
-        internal static Bitmap Render(Size size, OledUsageFrame frame, PcMetricsSnapshot pc, bool expanded)
-        { return RenderCore(size, frame, pc, expanded, null, false); }
-        internal static Bitmap RenderLive(Size size, OledUsageFrame frame, PcMetricsSnapshot pc, bool expanded, TokenSpeedSnapshot speed)
-        { return RenderCore(size, frame, pc, expanded, speed, true); }
-        private static Bitmap RenderCore(Size size, OledUsageFrame frame, PcMetricsSnapshot pc, bool expanded, TokenSpeedSnapshot speed, bool live)
+        internal static Bitmap Render(Size size, OledUsageFrame frame, PcMetricsSnapshot pc, bool expanded, string gemini = null)
+        { return RenderCore(size, frame, pc, expanded, null, false, gemini); }
+        internal static Bitmap RenderLive(Size size, OledUsageFrame frame, PcMetricsSnapshot pc, bool expanded,
+            TokenSpeedSnapshot speed, string gemini = null)
+        { return RenderCore(size, frame, pc, expanded, speed, true, gemini); }
+        private static Bitmap RenderCore(Size size, OledUsageFrame frame, PcMetricsSnapshot pc, bool expanded,
+            TokenSpeedSnapshot speed, bool live, string gemini)
         {
             bool network = pc != null && pc.NetworkSpeedAvailable && !pc.IsStale && DateTimeOffset.UtcNow - pc.SampledAtUtc <= TimeSpan.FromSeconds(10);
             string up = Network('U', pc == null ? 0 : pc.NetworkUploadKiBPerSecond, network), down = Network('D', pc == null ? 0 : pc.NetworkDownloadKiBPerSecond, network);
             byte[] bits = live ? RenderHostBits(frame, up, down, speed) : RenderBits(frame, up, down);
-            Size logical = LogicalSize(expanded);
+            Size logical = LogicalSize(expanded, gemini != null);
             using (var source = new Bitmap(logical.Width, logical.Height, PixelFormat.Format32bppPArgb))
             {
                 DrawBezel(source);
-                for (int y = 0; y < (expanded ? 64 : 28); y++) for (int x = 0; x < 128; x++)
+                int contentHeight = expanded ? 64 : 28;
+                for (int y = 0; y < contentHeight; y++) for (int x = 0; x < 128; x++)
                 {
                     int originalY = !expanded && y >= 20 ? y + 36 : y;
                     bool lit = (expanded || y < 14 || y >= 20) && (bits[x + originalY / 8 * 128] & (1 << (originalY % 8))) != 0;
                     source.SetPixel(x + FramePadding, y + FramePadding, lit ? Color.White : Color.Black);
                 }
+                if (gemini != null) DrawGeminiRow(source, contentHeight + FramePadding, gemini);
                 var result = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
                 using (Graphics g = Graphics.FromImage(result))
                 { g.Clear(Color.Transparent); g.InterpolationMode = InterpolationMode.NearestNeighbor; g.PixelOffsetMode = PixelOffsetMode.Half; g.DrawImage(source, new Rectangle(Point.Empty, size)); }
                 return result;
             }
+        }
+        private static void DrawGeminiRow(Bitmap image, int top, string quota)
+        {
+            var row = new Surface();
+            row.Text(2, 2, quota);
+            var rule = Color.FromArgb(64, 81, 90);
+            for (int y = 0; y < GeminiRowHeight; y++)
+                for (int x = 0; x < 128; x++)
+                {
+                    bool lit = (row.Bits[x + y / 8 * 128] & (1 << (y % 8))) != 0;
+                    Color pixel = y == 0 ? rule : lit ? Color.White : Color.Black;
+                    image.SetPixel(x + FramePadding, top + y, pixel);
+                }
         }
         private static void DrawBezel(Bitmap image)
         {

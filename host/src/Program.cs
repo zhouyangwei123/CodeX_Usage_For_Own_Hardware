@@ -56,15 +56,14 @@ namespace CodexToolsHost
                     ReadArg(args, "--dependency-cache-root"));
 
             bool owned;
-            using (Mutex mutex = new Mutex(true, "CodexToolsHost_SingleInstance", out owned))
+            using (Mutex mutex = new Mutex(true, "CodexToolsHost_R02_SingleInstance", out owned))
             {
                 if (!owned) return 0;
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
                 string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                AppConfig config = AppConfig.Load(exeDir, localAppData);
+                AppConfig config = AppConfig.LoadR02(localAppData);
                 if (!File.Exists(config.ConfigPath) || config.NeedsSave) config.Save();
 
                 MainFormHandle = new Form
@@ -78,9 +77,10 @@ namespace CodexToolsHost
                 IntPtr forceHandle = MainFormHandle.Handle;
                 GC.KeepAlive(forceHandle);
 
-                using (BridgeService bridge = new BridgeService(config))
+                using (BridgeService bridge = new BridgeService(config, true))
                 using (TrayApp app = new TrayApp(config, bridge))
                 {
+                    if (Array.IndexOf(args, "--show-paper") >= 0) app.OpenPaperSettings();
                     Application.Run(app);
                 }
             }

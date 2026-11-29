@@ -7,8 +7,6 @@ namespace CodexToolsHost.UI
 {
     internal static class QuotaHudPresentation
     {
-        private static readonly int[] AllowedScalePercents = { 60, 75, 90, 100 };
-
         public static string FormatPercent(int? remaining)
         {
             if (!remaining.HasValue) return "--%";
@@ -119,7 +117,7 @@ namespace CodexToolsHost.UI
 
         public static bool IsAllowedScalePercent(int percent)
         {
-            return Array.IndexOf(AllowedScalePercents, percent) >= 0;
+            return HudSizeLimits.ContainsScale(percent);
         }
 
         public static int NormalizeScalePercent(int percent)

@@ -34,7 +34,8 @@ namespace CodexToolsHost.Usage
     }
     public static class UsageActivity
     {
-        internal const int RetentionSeconds = 3670;
+        // Paper displays the last hour of closed three-minute buckets.
+        internal const int RetentionSeconds = 3780;
         internal const int MaximumEvents = 50000;
         // Report freshness distinguishes a stopped or failed reader from healthy,
         // arbitrarily long periods with no token records.

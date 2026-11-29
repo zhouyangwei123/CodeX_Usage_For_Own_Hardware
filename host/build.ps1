@@ -46,6 +46,8 @@ if ($LhmDlls.Count -ne 27) {
 $Resources = @($LhmDlls | ForEach-Object {
     "/resource:$($_.FullName),CodexToolsHost.Dependencies.$($_.Name)"
 })
+$Resources += "/resource:$(Join-Path $Root 'assets\round16.bin.gz'),CodexToolsHost.Paper.Round16"
+$Resources += "/resource:$(Join-Path $Root 'assets\round16-OFL.txt'),CodexToolsHost.Notices.Round16.txt"
 $NoticePath = Join-Path $Root 'THIRD-PARTY-NOTICES.md'
 if (Test-Path -LiteralPath $NoticePath -PathType Leaf) {
     $Resources += "/resource:$NoticePath,CodexToolsHost.Notices.ThirdParty.md"

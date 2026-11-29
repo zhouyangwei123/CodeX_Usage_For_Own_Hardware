@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 using CodexToolsHost.Updates;
 
@@ -19,6 +20,7 @@ namespace CodexToolsHost.UI
         private readonly Label _times = new Label();
         private readonly Button _check = new Button();
         private readonly Button _release = new Button();
+        private readonly Button _download = new Button { Text = "打开下载目录", AutoSize = true };
         private bool _updating;
 
         public UpdateSettingsPanel(ReleaseUpdateService service, bool enabled, Action<bool> saveEnabled)
@@ -38,22 +40,24 @@ namespace CodexToolsHost.UI
 
         private void BuildLayout(bool enabled)
         {
+            bool r02 = _service.Snapshot.DownloadsR02;
+            AutoScroll = true;
             var root = new TableLayoutPanel {
                 Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1, Padding = new Padding(10)
+                ColumnCount = 1, Padding = new Padding(18, 14, 18, 12)
             };
-            var heading = new Label { Text = "应用更新", AutoSize = true, Margin = new Padding(0, 0, 0, 10) };
+            var heading = PaperUiStyle.Heading("应用更新");
             root.Controls.Add(heading);
             foreach (Label label in new[] { _current, _latest, _status, _times })
             {
                 label.AutoSize = true;
-                label.MaximumSize = new Size(640, 0);
                 label.Margin = new Padding(0, 0, 0, 7);
                 root.Controls.Add(label);
+                PaperUiStyle.WrapLabel(label, root);
             }
             _status.Tag = "updates-status";
             _times.ForeColor = Color.DimGray;
-            _enabled.Text = "自动检查正式版本（启动后 30 秒，每 12 小时）";
+            _enabled.Text = r02 ? "自动检查并下载 R0.2 正式版" : "自动检查正式版本（启动后 30 秒，每 12 小时）";
             _enabled.AutoSize = true; _enabled.Checked = enabled; _enabled.Tag = "updates-enabled";
             _enabled.Margin = new Padding(0, 4, 0, 8);
             _enabled.CheckedChanged += PreferenceChanged;
@@ -78,11 +82,27 @@ namespace CodexToolsHost.UI
                 try { _openPage(page); }
                 catch (Exception) { _status.Text = "无法打开默认浏览器，请稍后重试"; }
             };
-            buttons.Controls.Add(_check); buttons.Controls.Add(_release); root.Controls.Add(buttons);
-            root.Controls.Add(new Label {
-                Text = "公开 GitHub 免登录查询；下载和安装由你手动完成。",
-                AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(0, 8, 0, 0), MaximumSize = new Size(640, 0)
-            });
+            buttons.Controls.Add(_check); buttons.Controls.Add(_release);
+            foreach (Button action in new[] { _check, _release, _download }) PaperUiStyle.FitAction(action);
+            if (r02)
+            {
+                _download.Click += delegate
+                {
+                    string file = _service.Snapshot.DownloadPath;
+                    if (!File.Exists(file)) return;
+                    try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(file) + "\""); }
+                    catch (Exception) { _status.Text = "无法打开下载目录。"; }
+                };
+                buttons.Controls.Add(_download);
+            }
+            root.Controls.Add(buttons);
+            var tip = new Label {
+                Text = r02 ? "下载完成后校验 SHA-256，可从下载目录安装。" :
+                    "公开 GitHub 免登录查询；下载和安装由你手动完成。",
+                AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(0, 8, 0, 0)
+            };
+            root.Controls.Add(tip);
+            PaperUiStyle.WrapLabel(tip, root);
             Controls.Add(root);
         }
 
@@ -137,6 +157,7 @@ namespace CodexToolsHost.UI
             _check.Enabled = snapshot.State != UpdateCheckState.Checking;
             Uri page;
             _release.Enabled = ReleaseLink.TryGet(snapshot.ReleaseUrl, snapshot.LatestTag, out page);
+            _download.Enabled = File.Exists(snapshot.DownloadPath);
         }
 
         private static string FormatTime(DateTimeOffset? time)

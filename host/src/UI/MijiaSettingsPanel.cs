@@ -57,68 +57,62 @@ namespace CodexToolsHost.UI
             var root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(10),
+                Padding = new Padding(16, 10, 16, 10),
                 ColumnCount = 1,
-                RowCount = 3
+                RowCount = 4
             };
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var configuration = new TableLayoutPanel { AutoSize = true,
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+                Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2, Margin = new Padding(0, 0, 0, 10) };
+            configuration.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            configuration.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            configuration.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             configuration.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             configuration.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var programRow = new FlowLayoutPanel { AutoSize = true,
-                Dock = DockStyle.Fill, WrapContents = false };
-            programRow.Controls.Add(new Label { Text = "环境：", AutoSize = true,
-                Padding = new Padding(0, 6, 0, 0) });
-            _environment.AutoSize = false;
-            _environment.Width = 175;
-            _environment.Height = 28;
-            _environment.AutoEllipsis = true;
-            _environment.TextAlign = ContentAlignment.MiddleLeft;
-            _environment.ForeColor = Color.DarkSlateGray;
-            programRow.Controls.Add(_environment);
-            programRow.Controls.Add(new Label { Text = "程序：", AutoSize = true,
-                Padding = new Padding(0, 6, 0, 0) });
-            _executablePath.Width = 190;
-            programRow.Controls.Add(_executablePath);
-            Button pickExecutable = new Button { Text = "选择程序", AutoSize = true };
+            configuration.Controls.Add(new Label { Text = "程序", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            configuration.Controls.Add(new Label { Text = "认证文件", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
+            _executablePath.Anchor = _authPath.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            configuration.Controls.Add(_executablePath, 1, 0);
+            configuration.Controls.Add(_authPath, 1, 1);
+            Button pickExecutable = new Button { Text = "选择程序", Dock = DockStyle.Fill };
+            PaperUiStyle.FitAction(pickExecutable);
             pickExecutable.Click += delegate { SelectFile(_executablePath, "mijiaAPI.exe|mijiaAPI.exe|程序|*.exe"); };
-            programRow.Controls.Add(pickExecutable);
-            var authRow = new FlowLayoutPanel { AutoSize = true,
-                Dock = DockStyle.Fill, WrapContents = false };
-            authRow.Controls.Add(new Label { Text = "认证：", AutoSize = true,
-                Padding = new Padding(0, 6, 0, 0) });
-            _authPath.Width = 160;
-            authRow.Controls.Add(_authPath);
-            Button pickAuth = new Button { Text = "选择认证文件", AutoSize = true };
+            Button pickAuth = new Button { Text = "选择认证文件", Dock = DockStyle.Fill };
+            PaperUiStyle.FitAction(pickAuth);
             pickAuth.Click += delegate { SelectFile(_authPath, "JSON 文件|*.json|所有文件|*.*"); };
-            authRow.Controls.Add(pickAuth);
-            configuration.Controls.Add(programRow, 0, 0);
-            configuration.Controls.Add(authRow, 0, 1);
+            configuration.Controls.Add(pickExecutable, 2, 0);
+            configuration.Controls.Add(pickAuth, 2, 1);
 
             var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2 };
-            split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+            split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 205));
             split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             split.Controls.Add(BuildQrPanel(), 0, 0);
             split.Controls.Add(BuildShortcutsPanel(), 1, 0);
 
-            _status.AutoSize = true;
+            _environment.ForeColor = Color.DimGray;
+            _environment.Margin = new Padding(3, 0, 0, 5);
+            _status.Margin = new Padding(3, 8, 0, 0);
             _status.ForeColor = Color.DimGray;
-            root.Controls.Add(configuration, 0, 0);
-            root.Controls.Add(split, 0, 1);
-            root.Controls.Add(_status, 0, 2);
+            root.Controls.Add(_environment, 0, 0);
+            root.Controls.Add(configuration, 0, 1);
+            root.Controls.Add(split, 0, 2);
+            root.Controls.Add(_status, 0, 3);
             Controls.Add(root);
+            PaperUiStyle.WrapLabel(_environment, root);
+            PaperUiStyle.WrapLabel(_status, root);
         }
 
         private Control BuildQrPanel()
         {
             var group = new GroupBox { Text = "二维码登录", Dock = DockStyle.Fill };
-            var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 70 };
+            var bottom = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Bottom, AutoSize = true };
             _loginButton = new Button { Text = "生成登录二维码", AutoSize = true,
                 Tag = "mijia-login" };
+            PaperUiStyle.FitAction(_loginButton);
             _loginButton.Click += delegate
             {
                 CaptureSettings();
@@ -126,8 +120,6 @@ namespace CodexToolsHost.UI
                 _service.StartLogin();
                 UpdateView();
             };
-            _qrStatus.AutoSize = true;
-            _qrStatus.MaximumSize = new Size(210, 0);
             bottom.Controls.Add(_loginButton);
             bottom.Controls.Add(_qrStatus);
             _qrCode.Dock = DockStyle.Fill;
@@ -136,6 +128,7 @@ namespace CodexToolsHost.UI
             _qrCode.Tag = "mijia-qr-image";
             group.Controls.Add(_qrCode);
             group.Controls.Add(bottom);
+            PaperUiStyle.WrapLabel(_qrStatus, bottom);
             return group;
         }
 
@@ -152,12 +145,13 @@ namespace CodexToolsHost.UI
             _autoRefresh.Tag = "mijia-auto-refresh";
             _autoRefresh.CheckedChanged += delegate { UpdateRefreshMinutesEnabled(); };
             _refreshMinutes.DropDownStyle = ComboBoxStyle.DropDownList;
-            _refreshMinutes.Width = 70;
+            _refreshMinutes.Width = 88;
             _refreshMinutes.Tag = "mijia-refresh-minutes";
             foreach (int minutes in MijiaSettings.RefreshIntervalMinutes)
                 _refreshMinutes.Items.Add(minutes + " 分钟");
             _refreshScenesButton = new Button { Text = "刷新场景", AutoSize = true,
                 Tag = "mijia-refresh-scenes" };
+            PaperUiStyle.FitAction(_refreshScenesButton);
             _refreshScenesButton.Click += delegate
             {
                 ApplySettings();
@@ -169,22 +163,23 @@ namespace CodexToolsHost.UI
             refreshBar.Controls.Add(_refreshScenesButton);
 
             var rows = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 4,
-                RowCount = MijiaSettings.ShortcutCount,
-                Height = MijiaSettings.ShortcutCount * 29 + 4 };
+                RowCount = MijiaSettings.ShortcutCount, AutoSize = true };
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 22));
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
-            rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54));
+            rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             for (int index = 0; index < MijiaSettings.ShortcutCount; index++)
             {
                 int shortcutIndex = index;
-                rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
+                rows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 rows.Controls.Add(new Label { Text = (index + 1).ToString(), AutoSize = true,
                     TextAlign = ContentAlignment.MiddleCenter, Padding = new Padding(2, 6, 0, 0) }, 0, index);
                 var name = new TextBox { Dock = DockStyle.Fill };
                 var scene = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList,
                     DisplayMember = "Name" };
                 var execute = new Button { Text = "执行", Dock = DockStyle.Fill, Tag = "mijia-execute" };
+                PaperUiStyle.FitAction(execute);
+                execute.Padding = new Padding(8, 1, 8, 1);
                 execute.Click += delegate
                 {
                     ApplySettings();

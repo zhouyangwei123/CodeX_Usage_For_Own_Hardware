@@ -1,10 +1,10 @@
 ﻿using System;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Windows.Forms;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
+using CodexToolsHost.Paper;
+using CodexToolsHost.Quota;
 using CodexToolsHost.Usage;
 using CodexToolsHost.Updates;
 
@@ -16,12 +16,15 @@ namespace CodexToolsHost.UI
         private readonly BridgeService _bridge;
         private readonly LocalUsageService _usage;
         private readonly ReleaseUpdateService _updates;
+        private readonly PaperSync _paper;
         private readonly NotifyIcon _icon;
+        private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _statusItem;
         private SettingsForm _settingsForm;
         private QuotaHudForm _quotaHud;
         private ToolStripMenuItem _quotaHudItem;
         private ToolStripMenuItem _quotaHudSizeItem;
+        private ToolStripMenuItem _paperHudSizeItem;
         private ToolStripMenuItem _quotaHudOpacityItem;
         private ToolStripMenuItem _quotaHudTopMostItem;
         private ToolStripMenuItem _quotaHudStyleItem;
@@ -42,31 +45,38 @@ namespace CodexToolsHost.UI
                 codexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
             _usage = new LocalUsageService(codexHome);
             _bridge.UsageSource = _usage;
+            if (_bridge.UsesPaper) _paper = new PaperSync(_bridge, _usage, Path.GetDirectoryName(config.ConfigPath));
             _updates = new ReleaseUpdateService(typeof(TrayApp).Assembly.GetName().Version,
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexToolsHost", "cache"));
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    _bridge.UsesPaper ? "CodexToolsHost-R02" : "CodexToolsHost", "cache"), _bridge.UsesPaper);
             _icon = new NotifyIcon
             {
-                Icon = BuildCoffeeIcon(),
-                Text = "CodeX Tools",
+                Icon = HostApplicationIcon.Shared,
+                Text = _bridge.UsesPaper ? "CodeX Tools R0.2" : "CodeX Tools",
                 Visible = true
             };
 
             var menu = new ContextMenuStrip();
-            _statusItem = new ToolStripMenuItem(_bridge.BuildSummaryText()) { Enabled = false };
-            ToolStripMenuItem migrationItem = _config.RemovedSwitchBindingMigrated
+            _menu = menu;
+            _statusItem = new ToolStripMenuItem(_bridge.UsesPaper ? PaperMenuStatus() : _bridge.BuildSummaryText()) { Enabled = false };
+            ToolStripMenuItem migrationItem = !_bridge.UsesPaper && _config.RemovedSwitchBindingMigrated
                 ? new ToolStripMenuItem("旧版账号切换绑定已停用；请在按键与旋钮中检查")
                     { Enabled = false }
                 : null;
             var settingsItem = new ToolStripMenuItem("打开设置…");
             _updateItem = new ToolStripMenuItem("软件更新…");
             var refreshItem = new ToolStripMenuItem("刷新额度");
-            _quotaHudItem = new ToolStripMenuItem("显示额度与 API 余额");
-            _quotaHudSizeItem = new ToolStripMenuItem("血条尺寸");
-            AddScaleOption(_quotaHudSizeItem, "60%", 60);
-            AddScaleOption(_quotaHudSizeItem, "75%", 75);
-            AddScaleOption(_quotaHudSizeItem, "90%", 90);
-            AddScaleOption(_quotaHudSizeItem, "100%", 100);
-            _quotaHudOpacityItem = new ToolStripMenuItem("血条透明度");
+            _quotaHudItem = new ToolStripMenuItem(_bridge.UsesPaper ? "显示桌面浮窗" : "显示额度与 API 余额");
+            _quotaHudSizeItem = new ToolStripMenuItem(_bridge.UsesPaper ? "浮窗尺寸" : "血条尺寸");
+            foreach (int percent in new[] { 40, 50, 60, 65, 70, 75, 80, 90, 100, 110, 125 })
+                AddSizeOption(_quotaHudSizeItem, percent + "%", percent, value => _config.QuotaHudScalePercent = value);
+            if (_bridge.UsesPaper)
+            {
+                _paperHudSizeItem = new ToolStripMenuItem("浮窗尺寸");
+                foreach (int pixels in new[] { 200, 220, 240, 260, 280, 300, 350, 400 })
+                    AddSizeOption(_paperHudSizeItem, pixels + " px", pixels, value => _config.PaperHudSizePixels = value);
+            }
+            _quotaHudOpacityItem = new ToolStripMenuItem(_bridge.UsesPaper ? "浮窗透明度" : "血条透明度");
             AddOpacityOption(_quotaHudOpacityItem, "35%", 0.35d);
             AddOpacityOption(_quotaHudOpacityItem, "50%", 0.50d);
             AddOpacityOption(_quotaHudOpacityItem, "70%", 0.70d);
@@ -78,7 +88,8 @@ namespace CodexToolsHost.UI
             AddStyleOption(_quotaHudStyleItem, "柔光玻璃", "glass");
             AddStyleOption(_quotaHudStyleItem, "极简清晰", "minimal");
             AddStyleOption(_quotaHudStyleItem, "经典双色", "classic");
-            AddStyleOption(_quotaHudStyleItem, "像素 OLED", "pixel");
+            AddStyleOption(_quotaHudStyleItem, _bridge.UsesPaper ? "像素风" : "像素 OLED", "pixel");
+            if (_bridge.UsesPaper) AddStyleOption(_quotaHudStyleItem, "同步墨水屏", "paper");
             var usageSource = new ToolStripMenuItem("用量来源");
             foreach (string scope in new[] { "account", "local" })
             {
@@ -90,38 +101,37 @@ namespace CodexToolsHost.UI
                 foreach (ToolStripMenuItem option in usageSource.DropDownItems)
                     option.Checked = (string)option.Tag == AppConfig.NormalizeUsageScope(_config.UsageDisplayScope);
             };
-            var oledItem = new ToolStripMenuItem("循环 OLED 页面");
-            var oledAutoItem = new ToolStripMenuItem("开启 OLED 自动轮播");
-            var rgbItem = new ToolStripMenuItem("RGB 模式");
-            var rgbStatus = new ToolStripMenuItem("状态色");
-            var rgbSolid = new ToolStripMenuItem("常亮");
-            var rgbBreath = new ToolStripMenuItem("呼吸");
-            var rgbRainbow = new ToolStripMenuItem("彩虹");
-            var rgbWave = new ToolStripMenuItem("波动");
-            var rgbBlink = new ToolStripMenuItem("闪烁");
-            var rgbOff = new ToolStripMenuItem("关闭");
             var exitItem = new ToolStripMenuItem("退出");
 
-            rgbItem.DropDownItems.AddRange(new ToolStripItem[] {
-                rgbStatus, rgbSolid, rgbBreath, rgbRainbow, rgbWave, rgbBlink, rgbOff });
-            menu.Items.AddRange(new ToolStripItem[] {
-                _statusItem,
-                new ToolStripSeparator(),
-                settingsItem,
-                _updateItem,
-                refreshItem,
-                _quotaHudItem,
-                _quotaHudStyleItem,
-                _quotaHudChartItem,
-                usageSource,
-                _quotaHudSizeItem,
-                _quotaHudOpacityItem,
-                _quotaHudTopMostItem,
-                oledItem,
-                oledAutoItem,
-                rgbItem,
-                new ToolStripSeparator(),
-                exitItem });
+            if (_bridge.UsesPaper)
+            {
+                var hudOptions = new ToolStripMenuItem("浮窗设置");
+                hudOptions.DropDownItems.AddRange(new ToolStripItem[] {
+                    _quotaHudStyleItem, _quotaHudSizeItem, _paperHudSizeItem, _quotaHudOpacityItem,
+                    _quotaHudTopMostItem, _quotaHudChartItem });
+                menu.Items.AddRange(new ToolStripItem[] {
+                    _statusItem, new ToolStripSeparator(), settingsItem, refreshItem, _quotaHudItem,
+                    hudOptions, usageSource, new ToolStripSeparator(), _updateItem, exitItem });
+                if (!SystemInformation.HighContrast) PaperUiStyle.StyleMenu(menu);
+            }
+            else
+            {
+                var oledItem = new ToolStripMenuItem("循环 OLED 页面", null, delegate { _bridge.CycleOledPage(); });
+                var oledAutoItem = new ToolStripMenuItem("开启 OLED 自动轮播", null, delegate { _bridge.SetOledPage(2); });
+                var rgbItem = new ToolStripMenuItem("RGB 模式");
+                rgbItem.DropDownItems.AddRange(new ToolStripItem[] {
+                    new ToolStripMenuItem("状态色", null, delegate { _bridge.SetRgbMode("status"); }),
+                    new ToolStripMenuItem("常亮", null, delegate { _bridge.SetRgbMode("solid"); }),
+                    new ToolStripMenuItem("呼吸", null, delegate { _bridge.SetRgbMode("breath"); }),
+                    new ToolStripMenuItem("彩虹", null, delegate { _bridge.SetRgbMode("rainbow"); }),
+                    new ToolStripMenuItem("波动", null, delegate { _bridge.SetRgbMode("wave"); }),
+                    new ToolStripMenuItem("闪烁", null, delegate { _bridge.SetRgbMode("blink"); }),
+                    new ToolStripMenuItem("关闭", null, delegate { _bridge.SetRgbMode("off"); }) });
+                menu.Items.AddRange(new ToolStripItem[] {
+                    _statusItem, new ToolStripSeparator(), settingsItem, _updateItem, refreshItem, _quotaHudItem,
+                    _quotaHudStyleItem, _quotaHudChartItem, usageSource, _quotaHudSizeItem, _quotaHudOpacityItem,
+                    _quotaHudTopMostItem, oledItem, oledAutoItem, rgbItem, new ToolStripSeparator(), exitItem });
+            }
             if (migrationItem != null) menu.Items.Insert(1, migrationItem);
             _icon.ContextMenuStrip = menu;
 
@@ -130,7 +140,13 @@ namespace CodexToolsHost.UI
 
             settingsItem.Click += delegate { OpenSettings(); };
             _updateItem.Click += delegate { OpenSettings(); _settingsForm.ShowUpdates(); };
-            refreshItem.Click += delegate { _bridge.RefreshQuota(); };
+            refreshItem.Click += async delegate
+            {
+                if (_paper == null || !_paper.IsReady) { _bridge.RefreshQuota(); return; }
+                try { await _paper.RefreshAsync(); }
+                catch (IOException ex) { ShowPaperMenuNotice(ex.Message); }
+                catch (Exception) { ShowPaperMenuNotice("墨水屏同步失败"); }
+            };
             _quotaHudItem.Click += delegate { ToggleQuotaHud(); };
             _quotaHudChartItem.Click += delegate { if (_quotaHud != null) _quotaHud.ToggleChart(); };
             _quotaHudTopMostItem.Click += delegate
@@ -141,25 +157,18 @@ namespace CodexToolsHost.UI
                 SaveConfigQuietly();
                 UpdateHudMenuChecks();
             };
-            oledItem.Click += delegate { _bridge.CycleOledPage(); };
-            oledAutoItem.Click += delegate { _bridge.SetOledPage(2); };
-            rgbStatus.Click += delegate { _bridge.SetRgbMode("status"); };
-            rgbSolid.Click += delegate { _bridge.SetRgbMode("solid"); };
-            rgbBreath.Click += delegate { _bridge.SetRgbMode("breath"); };
-            rgbRainbow.Click += delegate { _bridge.SetRgbMode("rainbow"); };
-            rgbWave.Click += delegate { _bridge.SetRgbMode("wave"); };
-            rgbBlink.Click += delegate { _bridge.SetRgbMode("blink"); };
-            rgbOff.Click += delegate { _bridge.SetRgbMode("off"); };
             exitItem.Click += delegate { ExitApp(); };
 
             _bridge.StatusChanged += delegate(string text) { SafeInvoke(delegate { UpdateStatus(text); }); };
-            _bridge.Balloon += delegate(string message) { SafeInvoke(delegate { ShowBalloon(message); }); };
+            if (!_bridge.UsesPaper)
+                _bridge.Balloon += delegate(string message) { SafeInvoke(delegate { ShowBalloon(message); }); };
             _bridge.ShowSettingsRequested += delegate { SafeInvoke(OpenSettings); };
 
             _bridge.Start();
             _quotaHud = new QuotaHudForm(_config, _bridge.Codex, _bridge.DeepSeek,
-                delegate { _bridge.RefreshQuota(); }, _bridge, _usage);
+                delegate { _bridge.RefreshQuota(); }, _bridge, _usage, _paper, AntigravityQuota.ReadCurrent);
             _quotaHud.ChartExpansionChanged += delegate { UpdateHudMenuChecks(); SyncSettingsHud(); };
+            _quotaHud.PaperNoteEditRequested += OpenPaperNoteEditor;
             if (_config.QuotaHudVisible) _quotaHud.ShowPassive();
             _usage.Start();
             _updates.Changed += OnUpdateChanged;
@@ -196,10 +205,24 @@ namespace CodexToolsHost.UI
 
         private void UpdateStatus(string text)
         {
-            _statusItem.Text = text ?? "";
+            _statusItem.Text = _bridge.UsesPaper ? PaperMenuStatus() : text ?? "";
             string tray = text ?? "CodeX Tools";
             if (tray.Length > 62) tray = tray.Substring(0, 62);
             _icon.Text = tray;
+        }
+
+        private string PaperMenuStatus()
+        {
+            if (_bridge.IsFirmwareUpdateInProgress) return "R0.2 · 正在升级";
+            if (!_bridge.IsDeviceConnected) return "R0.2 · 未连接";
+            var identity = _bridge.PaperIdentity;
+            return identity == null ? "R0.2 · 正在识别" : "R0.2 · " + _bridge.DevicePort + " · 固件 " + identity.Version;
+        }
+
+        private void ShowPaperMenuNotice(string text)
+        {
+            UpdateStatus(text);
+            _statusItem.Text = text;
         }
 
         private void ShowBalloon(string message)
@@ -217,7 +240,7 @@ namespace CodexToolsHost.UI
         {
             if (_settingsForm == null || _settingsForm.IsDisposed)
             {
-                _settingsForm = new SettingsForm(_config, _bridge, _usage, _updates);
+                _settingsForm = new SettingsForm(_config, _bridge, _usage, _updates, _paper);
                 _settingsForm.HudDisplaySettingsChanged += ApplyHudSettings;
                 _settingsForm.FormClosed += delegate { _settingsForm = null; };
             }
@@ -225,6 +248,19 @@ namespace CodexToolsHost.UI
             if (_settingsForm.WindowState == FormWindowState.Minimized)
                 _settingsForm.WindowState = FormWindowState.Normal;
             _settingsForm.BringToFront();
+        }
+
+        internal void OpenPaperSettings()
+        {
+            OpenSettings();
+            _settingsForm.ShowPaperPage();
+        }
+
+        private void OpenPaperNoteEditor()
+        {
+            OpenSettings();
+            _settingsForm.Activate();
+            _settingsForm.ShowPaperNoteEditor();
         }
 
         private void ToggleQuotaHud()
@@ -251,7 +287,11 @@ namespace CodexToolsHost.UI
                 _quotaHudItem.Checked = _quotaHud != null && _quotaHud.Visible;
             if (_quotaHudTopMostItem != null)
                 _quotaHudTopMostItem.Checked = _config.QuotaHudTopMost;
-            if (_quotaHudChartItem != null) _quotaHudChartItem.Checked = _config.QuotaHudChartExpanded;
+            if (_quotaHudChartItem != null)
+            {
+                _quotaHudChartItem.Enabled = _config.QuotaHudStyle != "paper";
+                _quotaHudChartItem.Checked = _config.QuotaHudChartExpanded;
+            }
             UpdateScaleMenuChecks();
             UpdateOpacityMenuChecks();
             if (_quotaHudStyleItem != null)
@@ -290,6 +330,7 @@ namespace CodexToolsHost.UI
             if (_servicesDisposed) return;
             _servicesDisposed = true;
             if (_settingsForm != null) { _settingsForm.Dispose(); _settingsForm = null; }
+            if (_paper != null) _paper.Dispose();
             _usage.Dispose();
             _updates.Changed -= OnUpdateChanged;
             _updates.Dispose();
@@ -308,13 +349,13 @@ namespace CodexToolsHost.UI
 
         private void UpdateScaleMenuChecks()
         {
-            if (_quotaHudSizeItem == null) return;
-            foreach (ToolStripItem item in _quotaHudSizeItem.DropDownItems)
-            {
-                ToolStripMenuItem option = item as ToolStripMenuItem;
-                if (option == null) continue;
-                option.Checked = Convert.ToInt32(option.Tag) == _config.QuotaHudScalePercent;
-            }
+            bool paper = _paperHudSizeItem != null && _config.QuotaHudStyle == "paper";
+            _quotaHudSizeItem.Available = !paper;
+            if (_paperHudSizeItem != null) _paperHudSizeItem.Available = paper;
+            ToolStripMenuItem sizes = paper ? _paperHudSizeItem : _quotaHudSizeItem;
+            int chosen = paper ? _config.PaperHudSizePixels : _config.QuotaHudScalePercent;
+            foreach (ToolStripMenuItem option in sizes.DropDownItems)
+                option.Checked = (int)option.Tag == chosen;
         }
 
         private void UpdateOpacityMenuChecks()
@@ -329,13 +370,12 @@ namespace CodexToolsHost.UI
             }
         }
 
-        private void AddScaleOption(ToolStripMenuItem parent, string text, int percent)
+        private void AddSizeOption(ToolStripMenuItem parent, string text, int size, Action<int> setSize)
         {
-            ToolStripMenuItem option = new ToolStripMenuItem(text);
-            option.Tag = percent;
+            var option = new ToolStripMenuItem(text) { Tag = size };
             option.Click += delegate
             {
-                _config.QuotaHudScalePercent = percent;
+                setSize(size);
                 if (_quotaHud != null) _quotaHud.ApplyDisplaySettings();
                 SyncSettingsHud();
                 SaveConfigQuietly();
@@ -405,53 +445,6 @@ namespace CodexToolsHost.UI
             base.ExitThreadCore();
         }
 
-        private static Icon BuildCoffeeIcon()
-        {
-            using (Bitmap bmp = new Bitmap(32, 32))
-            {
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.Clear(Color.Transparent);
-
-                    /* 咖啡杯身 */
-                    using (SolidBrush cup = new SolidBrush(Color.FromArgb(255, 139, 90, 43)))
-                    using (SolidBrush dark = new SolidBrush(Color.FromArgb(255, 62, 39, 35)))
-                    {
-                        g.FillRectangle(cup, 5, 11, 17, 13);
-                        g.FillEllipse(dark, 6, 9, 15, 6);   /* 咖啡液面 */
-                    }
-                    using (Pen brown = new Pen(Color.FromArgb(255, 139, 90, 43), 2))
-                    {
-                        g.DrawArc(brown, 20, 12, 8, 10, -75, 150); /* 杯把 */
-                    }
-                    /* 杯碟 */
-                    using (SolidBrush saucer = new SolidBrush(Color.FromArgb(255, 200, 170, 130)))
-                    {
-                        g.FillEllipse(saucer, 2, 24, 25, 5);
-                    }
-                    /* 蒸汽 */
-                    using (Pen steam = new Pen(Color.FromArgb(255, 180, 200, 255), 2))
-                    {
-                        g.DrawBezier(steam, 10, 4, 8, 7, 12, 7, 10, 10);
-                        g.DrawBezier(steam, 18, 2, 16, 6, 20, 6, 18, 10);
-                    }
-                }
-                IntPtr hIcon = bmp.GetHicon();
-                try
-                {
-                    using (Icon temp = Icon.FromHandle(hIcon))
-                    {
-                        return (Icon)temp.Clone();
-                    }
-                }
-                finally
-                {
-                    try { NativeMethods.DestroyIcon(hIcon); } catch (Exception) { }
-                }
-            }
-        }
-
         protected override void Dispose(bool disposing)
         {
             if (disposing)
@@ -464,6 +457,7 @@ namespace CodexToolsHost.UI
                     SaveConfigQuietly();
                 }
                 try { _icon.Visible = false; _icon.Dispose(); } catch (Exception) { }
+                _menu.Dispose();
                 DisposeServices();
                 if (!_bridgeDisposed)
                 {
@@ -475,9 +469,4 @@ namespace CodexToolsHost.UI
         }
     }
 
-    internal static class NativeMethods
-    {
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        public static extern bool DestroyIcon(IntPtr handle);
-    }
 }

@@ -50,7 +50,7 @@ namespace CodexToolsHost.UI
         }
         public bool ToggleChart()
         {
-            if(_usage==null||_shutdown||IsDisposed)return false;
+            if(_usage==null||_shutdown||IsDisposed||IsPaper)return false;
             bool previous=_config.QuotaHudChartExpanded;
             _config.QuotaHudChartExpanded=!previous;
             try{_config.Save();}

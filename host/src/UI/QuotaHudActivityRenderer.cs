@@ -12,9 +12,13 @@ namespace CodexToolsHost.UI
 {
     internal sealed partial class QuotaHudRenderer
     {
-        internal static Size ActivityWindowSize(bool expanded) { return new Size(420, expanded ? 300 : 200); }
-        internal static Rectangle ActivityToggleBounds() { return new Rectangle(377, 81, 28, 28); }
-        internal static Rectangle ActivityFooterBounds(bool expanded) { return new Rectangle(14, expanded ? 215 : 115, 392, 76); }
+        private const int GeminiRowHeight = 24;
+        internal static Size ActivityWindowSize(bool expanded, bool withGemini = false)
+        { return new Size(420, (expanded ? 300 : 200) + (withGemini ? GeminiRowHeight : 0)); }
+        internal static Rectangle ActivityToggleBounds(bool withGemini = false)
+        { return new Rectangle(377, 81 + (withGemini ? GeminiRowHeight : 0), 28, 28); }
+        internal static Rectangle ActivityFooterBounds(bool expanded, bool withGemini = false)
+        { return new Rectangle(14, (expanded ? 215 : 115) + (withGemini ? GeminiRowHeight : 0), 392, 76); }
         internal static string FormatTokens(long value)
         {
             if (value >= 1000000000L) return (value / 1000000000d).ToString("0.#", CultureInfo.InvariantCulture) + "B";
@@ -29,13 +33,13 @@ namespace CodexToolsHost.UI
         internal Bitmap RenderUsageFrame(Size size, QuotaSnapshot quota, string style,
             float angle, bool refreshing, string api, string network, bool apiStale,
             bool apiAvailable, bool apiIsGo, bool opaque, UsageActivitySnapshot activity, bool expanded,
-            OledUsageFrame usageFrame = null, AccountUsageSnapshot account = null)
+            OledUsageFrame usageFrame = null, AccountUsageSnapshot account = null, string gemini = null)
         {
             if(size.Width<=0||size.Height<=0)throw new ArgumentOutOfRangeException("size");
             if (usageFrame == null) usageFrame = new OledUsageProjector().Create(false, quota, activity, null, 0, false, false, false, DateTimeOffset.UtcNow);
-            if (style == "pixel") return OledPixelRenderer.RenderLive(size, usageFrame, null, expanded, activity == null ? null : activity.TokenSpeed);
+            if (style == "pixel") return OledPixelRenderer.RenderLive(size, usageFrame, null, expanded, activity == null ? null : activity.TokenSpeed, gemini);
             style=opaque?"minimal":NormalizeStyle(style);
-            Size standard=ActivityWindowSize(expanded);
+            Size standard=ActivityWindowSize(expanded, gemini != null);
             float scale=size.Width/(float)standard.Width;
             var bitmap=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb);
             try
@@ -53,6 +57,13 @@ namespace CodexToolsHost.UI
                     DrawPanel(g,new RectangleF(1,1,standard.Width-2,standard.Height-2),style,opaque);
                     DrawActivityQuota(g,quota,angle,refreshing,style,label,percent,muted,ink);
                     g.DrawLine(separator,18,79,402,79);
+                    if (gemini != null)
+                    {
+                        Text(g, "Gemini", label, muted, new RectangleF(18, 81, 100, 21), StringAlignment.Near);
+                        Text(g, gemini, value, ink, new RectangleF(122, 81, 280, 21), StringAlignment.Far);
+                        g.TranslateTransform(0, GeminiRowHeight);
+                        g.DrawLine(separator, 18, 79, 402, 79);
+                    }
                     bool accountView = usageFrame.View == 1;
                     bool measured=usageFrame.Has(OledUsageFrame.UsageKnown)&&!usageFrame.Has(OledUsageFrame.UsageStale);
                     string qualifier=usageFrame.Has(OledUsageFrame.Partial)?"≥":"";

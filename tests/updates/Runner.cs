@@ -41,6 +41,7 @@ internal static class Runner
             Test("response byte bound, invalid UTF8 and cancelled reads", ResponseBoundaries);
             Test("automatic timer dispatch and disabled stale callback", TimerDispatch);
             Test("native panel preference, manual check, explicit safe page click", Panel);
+            Test("R0.2 asset selection and SHA-256 atomic staging", R02Asset);
             if (args.Length > 1 && args[1] == "--live") Test("one real anonymous GitHub check", Live);
             Console.WriteLine("RESULT " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
@@ -90,6 +91,32 @@ internal static class Runner
     private static string Json(string version, bool draft, bool prerelease)
     {
         return "{\"tag_name\":\"" + version + "\",\"html_url\":\"" + ReleaseUrl + version + "\",\"draft\":" + draft.ToString().ToLowerInvariant() + ",\"prerelease\":" + prerelease.ToString().ToLowerInvariant() + "}";
+    }
+    private static void R02Asset()
+    {
+        const string tag = "v0.6.1";
+        string path = ReleaseUrl.Replace("/tag/", "/download/") + tag + "/CodexToolsHost-R02.exe";
+        const string digest = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        string json = Json(tag, false, false).TrimEnd('}') +
+            ",\"assets\":[{\"name\":\"CodexToolsHost-R02.exe\",\"browser_download_url\":\"" + path +
+            "\",\"digest\":\"" + digest + "\",\"size\":3}]}";
+        var asset = ReleaseRecord.Parse(json, true).Asset;
+        Assert(asset != null && asset.Size == 3 && asset.Url.AbsoluteUri == path, "valid release asset rejected");
+        Assert(ReleaseRecord.Parse(json.Replace(digest, "sha256:bad"), true).Asset == null, "missing digest accepted");
+        Assert(ReleaseRecord.Parse(json.Replace(path, path.Replace("github.com", "example.com")), true).Asset == null, "foreign asset accepted");
+        Assert(ReleaseRecord.Parse(json, false).Asset == null, "legacy host selected R0.2 asset");
+        string destination = Path.Combine(_directory, "download-test.exe");
+        using (var content = new MemoryStream(new byte[] {97, 98, 99}))
+            R02ReleaseDownload.SaveVerifiedAsync(content, destination, asset, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(File.ReadAllText(destination) == "abc", "verified file missing");
+        bool refused = false;
+        using (var content = new MemoryStream(new byte[] {97, 98, 100}))
+        {
+            try { R02ReleaseDownload.SaveVerifiedAsync(content, destination, asset, CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (InvalidDataException) { refused = true; }
+        }
+        Assert(refused && File.ReadAllText(destination) == "abc" &&
+            Directory.GetFiles(_directory, "download-test.exe.*.part").Length == 0, "corrupt asset replaced verified file");
     }
     private static ReleaseHttpResponse Ok(string version)
     { return new ReleaseHttpResponse(200, Json(version, false, false), "\"fixture-etag\"", null); }

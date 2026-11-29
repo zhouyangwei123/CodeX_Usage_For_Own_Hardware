@@ -1,10 +1,12 @@
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
 using CodexToolsHost.Monitor;
+using CodexToolsHost.Paper;
 using CodexToolsHost.Quota;
 using CodexToolsHost.Usage;
 
@@ -33,6 +35,11 @@ namespace CodexToolsHost.UI
         private readonly IOpenCodeGoQuotaSource _openCodeGoSource;
         private readonly Action _refreshAction;
         private readonly BridgeService _bridge;
+        private readonly PaperSync _paper;
+        private readonly Func<AntigravityQuota> _readGeminiQuota;
+        private AntigravityQuota _geminiQuota;
+        private DateTimeOffset _nextGeminiRefresh;
+        private bool _readingGemini;
         private readonly object _pcMetricsSync = new object();
         private readonly int _uiThreadId;
         private readonly QuotaHudRenderer _renderer = new QuotaHudRenderer();
@@ -63,6 +70,13 @@ namespace CodexToolsHost.UI
         private DateTimeOffset _refreshDeadline;
         private volatile bool _shutdown;
         private bool IsPixel { get { return AppConfig.NormalizeQuotaHudStyle(_config.QuotaHudStyle) == "pixel"; } }
+        private bool IsPaper { get { return _paper != null && _config.QuotaHudStyle == "paper"; } }
+        private bool ShowsGemini { get { return _bridge.UsesPaper && _readGeminiQuota != null && (IsPaper || IsPixel || _usage != null); } }
+        private PaperFrame _paperFrame;
+        private string _paperMessage;
+        private bool _paperShowsNote;
+
+        internal event Action PaperNoteEditRequested;
 
         public QuotaHudForm(AppConfig config, ICodexStatusSource source,
             IDeepSeekSource apiSource, Action refreshAction, BridgeService bridge)
@@ -70,6 +84,11 @@ namespace CodexToolsHost.UI
 
         public QuotaHudForm(AppConfig config, ICodexStatusSource source,
             IDeepSeekSource apiSource, Action refreshAction, BridgeService bridge, LocalUsageService usage)
+            : this(config, source, apiSource, refreshAction, bridge, usage, null) { }
+
+        internal QuotaHudForm(AppConfig config, ICodexStatusSource source,
+            IDeepSeekSource apiSource, Action refreshAction, BridgeService bridge, LocalUsageService usage, PaperSync paper,
+            Func<AntigravityQuota> readGeminiQuota = null)
         {
             if (config == null) throw new ArgumentNullException("config");
             if (source == null) throw new ArgumentNullException("source");
@@ -82,6 +101,8 @@ namespace CodexToolsHost.UI
             _refreshAction = refreshAction;
             _bridge = bridge;
             _usage = usage;
+            _paper = paper;
+            _readGeminiQuota = readGeminiQuota;
             _uiThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
             _snapshot = source.Quota ?? QuotaSnapshot.EmptyStale();
 
@@ -129,7 +150,12 @@ namespace CodexToolsHost.UI
             {
                 if (_shutdown || !Visible) return;
                 if (!TopMost) HudDesktopLayer.EnsureAboveDesktop(Handle);
-                if (_apiIsOpenCodeGo && UpdateApiSnapshot()) RequestRender();
+                if (IsPaper)
+                {
+                    if (UpdatePaperFrame()) RequestRender();
+                }
+                else if (_apiIsOpenCodeGo && UpdateApiSnapshot()) RequestRender();
+                RefreshGeminiQuota();
             };
 
             _source.Changed += OnSourceChanged;
@@ -211,6 +237,8 @@ namespace CodexToolsHost.UI
         {
             if (_shutdown || IsDisposed) return;
             NormalizeWindowState();
+            Text = IsPaper ? "CodeX 同步墨水屏" : "Codex Quota HUD";
+            if (IsPaper) UpdatePaperFrame();
             // Apply only changed window preferences during passive synchronization.
             if (TopMost != _config.QuotaHudTopMost) TopMost = _config.QuotaHudTopMost;
             Point anchor = new Point(Right, Bottom);
@@ -349,7 +377,7 @@ namespace CodexToolsHost.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button != MouseButtons.Left || _shutdown) return;
+            if (e.Button != MouseButtons.Left || _shutdown || IsPaper) return;
             if (_usage != null && ToggleHitClient().Contains(e.Location))
             { ToggleChart(); return; }
             Rectangle refresh = RefreshHitClient();
@@ -391,19 +419,24 @@ namespace CodexToolsHost.UI
             if (message.Msg == WM_NCLBUTTONDBLCLK)
             {
                 /* HTCAPTION 用于拖动，但不能把双击转成系统最大化/全屏动作。 */
+                var editNote = PaperNoteEditRequested;
+                if (!_shutdown && IsPaper && _paperShowsNote && editNote != null &&
+                    PaperHudRenderer.PanelBounds(ClientSize).Contains(PointToClient(ScreenPoint(message.LParam))))
+                    editNote();
                 message.Result = IntPtr.Zero;
                 return;
             }
             if (message.Msg == WM_NCHITTEST)
             {
-                long packed = message.LParam.ToInt64();
-                Point screen = new Point(
-                    unchecked((short)(packed & 0xffff)),
-                    unchecked((short)((packed >> 16) & 0xffff)));
-                Point client = PointToClient(screen);
+                if (IsPaper)
+                {
+                    message.Result = (IntPtr)HTCAPTION;
+                    return;
+                }
+                Point client = PointToClient(ScreenPoint(message.LParam));
                 Rectangle refresh = RefreshHitClient();
                 bool activityHit = _usage != null && (ToggleHitClient().Contains(client)
-                    || !IsPixel && ScaleToClient(QuotaHudRenderer.ActivityFooterBounds(_config.QuotaHudChartExpanded)).Contains(client));
+                    || !IsPixel && ScaleToClient(QuotaHudRenderer.ActivityFooterBounds(_config.QuotaHudChartExpanded, ShowsGemini)).Contains(client));
                 message.Result = (IntPtr)(refresh.Contains(client) || activityHit
                     ? HTCLIENT : HTCAPTION);
                 return;
@@ -416,6 +449,12 @@ namespace CodexToolsHost.UI
                 UpdateStyles();
                 RequestRender();
             }
+        }
+
+        private static Point ScreenPoint(IntPtr coordinates)
+        {
+            long packed = coordinates.ToInt64();
+            return new Point(unchecked((short)packed), unchecked((short)(packed >> 16)));
         }
 
         protected override void Dispose(bool disposing)
@@ -604,8 +643,15 @@ namespace CodexToolsHost.UI
 
         private Size GetScaledWindowSize()
         {
-            return QuotaHudPresentation.ScaleSize(CanonicalWindowSize(),
-                _config.QuotaHudScalePercent);
+            Size canonical = CanonicalWindowSize();
+            if (IsPaper) return canonical;
+            if (IsPixel && _bridge.UsesPaper)
+            {
+                int sharedWidth = _usage == null ? _renderer.PreferredSize.Width
+                    : QuotaHudRenderer.ActivityWindowSize(_config.QuotaHudChartExpanded).Width;
+                canonical = new Size(sharedWidth, (int)Math.Round(canonical.Height * (double)sharedWidth / canonical.Width));
+            }
+            return QuotaHudPresentation.ScaleSize(canonical, _config.QuotaHudScalePercent);
         }
 
         private void ApplyWindowSize(Size target)
@@ -629,15 +675,20 @@ namespace CodexToolsHost.UI
 
         private Size CanonicalWindowSize()
         {
-            if (IsPixel) { Size logical = OledPixelRenderer.LogicalSize(_config.QuotaHudChartExpanded); return new Size(logical.Width * 4, logical.Height * 4); }
-            if (_usage != null) return QuotaHudRenderer.ActivityWindowSize(_config.QuotaHudChartExpanded);
+            if (IsPaper) return PaperHudRenderer.WindowSize(AppConfig.NormalizePaperHudSize(_config.PaperHudSizePixels));
+            if (IsPixel)
+            {
+                Size logical = OledPixelRenderer.LogicalSize(_config.QuotaHudChartExpanded, ShowsGemini);
+                return new Size(logical.Width * 4, logical.Height * 4);
+            }
+            if (_usage != null) return QuotaHudRenderer.ActivityWindowSize(_config.QuotaHudChartExpanded, ShowsGemini);
             return new Size(_renderer.PreferredSize.Width,
                 _renderer.PreferredSize.Height + ApiGap + ApiHeight);
         }
         private Rectangle RefreshHitClient()
         { return ScaleToClient(IsPixel ? new Rectangle(16, 16, 304, 56) : _renderer.RefreshHitBounds(QuotaBounds())); }
         private Rectangle ToggleHitClient()
-        { return ScaleToClient(IsPixel ? new Rectangle(16, (4 + (_config.QuotaHudChartExpanded ? 56 : 20)) * 4, 512, 32) : QuotaHudRenderer.ActivityToggleBounds()); }
+        { return ScaleToClient(IsPixel ? new Rectangle(16, (4 + (_config.QuotaHudChartExpanded ? 56 : 20)) * 4, 512, 32) : QuotaHudRenderer.ActivityToggleBounds(ShowsGemini)); }
 
         private Rectangle ScaleToClient(Rectangle canonical)
         {
@@ -688,18 +739,64 @@ namespace CodexToolsHost.UI
         // Caller owns the returned bitmap; rendering never creates a native window.
         internal Bitmap RenderFrame()
         {
+            var gemini = DateTimeOffset.UtcNow <= _nextGeminiRefresh.AddSeconds(25) ? _geminiQuota : null;
+            if (IsPaper)
+                return PaperHudRenderer.Render(ClientSize, _paperFrame == null ? null : _paperFrame.Pixels, _paperMessage, _snapshot, gemini);
             var scope = AppConfig.NormalizeUsageScope(_config.UsageDisplayScope);
             var usageFrame = _bridge.GetOledUsage(scope == "account");
             if (IsPixel) return OledPixelRenderer.RenderLive(ClientSize, usageFrame, _bridge.PcMetrics, _config.QuotaHudChartExpanded,
-                _usage == null ? null : _usage.Report.TokenSpeed);
+                _usage == null ? null : _usage.Report.TokenSpeed, ShowsGemini ? AntigravityQuota.FormatHudWindows(gemini, true) : null);
             var accountSource = _source as IAccountUsageSource;
             if (_usage != null) return _renderer.RenderUsageFrame(ClientSize, _snapshot, _config.QuotaHudStyle,
                 _animationAngle, _refreshing, _apiDisplayText, _networkDisplayText,
                 _apiStale, _apiAvailable || _apiUnlimited, _apiIsOpenCodeGo, UsesOpaqueFallback,
-                _activitySnapshot, _config.QuotaHudChartExpanded, usageFrame, accountSource == null ? null : accountSource.AccountUsage);
+                _activitySnapshot, _config.QuotaHudChartExpanded, usageFrame, accountSource == null ? null : accountSource.AccountUsage,
+                ShowsGemini ? AntigravityQuota.FormatHudWindows(gemini, false) : null);
             return _renderer.RenderFrame(ClientSize, _snapshot, _config.QuotaHudStyle,
                 _animationAngle, _refreshing, _apiDisplayText, _networkDisplayText,
                 _apiStale, _apiAvailable || _apiUnlimited, _apiIsOpenCodeGo, UsesOpaqueFallback);
+        }
+
+        private async void RefreshGeminiQuota()
+        {
+            if (!ShowsGemini || _readingGemini || DateTimeOffset.UtcNow < _nextGeminiRefresh) return;
+            _readingGemini = true;
+            AntigravityQuota quota = null;
+            try { quota = await Task.Run(_readGeminiQuota); }
+            catch (Exception) { }
+            finally
+            {
+                _readingGemini = false;
+                _nextGeminiRefresh = DateTimeOffset.UtcNow.AddMinutes(3);
+            }
+            if (_shutdown || IsDisposed) return;
+            _geminiQuota = quota;
+            if (ShowsGemini) RequestRender();
+        }
+
+        private bool UpdatePaperFrame()
+        {
+            PaperFrame frame;
+            string message;
+            if (_config.PaperHudFollowBoard)
+            {
+                bool ready = _paper.IsReady;
+                if (ready) _paper.QueryStatus();
+                var status = ready ? _paper.Status : null;
+                _paperShowsNote = status != null && status.Rendered == 2 && !status.DisplayFault;
+                frame = _paper.GetFollowFrame(status, out message);
+            }
+            else
+            {
+                _paperShowsNote = true;
+                var note = _paper.Note;
+                frame = note == null ? null : note.Frame;
+                message = note == null ? "还没有桌面便签\n双击编辑" : null;
+            }
+            if (_paperFrame == frame && _paperMessage == message) return false;
+            _paperFrame = frame;
+            _paperMessage = message;
+            return true;
         }
 
         private void EnsureFrame()
@@ -748,10 +845,10 @@ namespace CodexToolsHost.UI
         {
             if (_shutdown || IsDisposed) return;
             bool presented = Visible && WindowState == FormWindowState.Normal;
-            _animationTimer.Enabled = presented && _refreshing;
-            _activityTimer.Enabled = presented && _usage != null;
+            _animationTimer.Enabled = presented && !IsPaper && _refreshing;
+            _activityTimer.Enabled = presented && !IsPaper && _usage != null;
             OpenCodeGoQuotaSnapshot go = _openCodeGoSource == null ? null : _openCodeGoSource.Quota;
-            _displayTimer.Enabled = presented && (!TopMost || (_apiIsOpenCodeGo && go != null
+            _displayTimer.Enabled = presented && (IsPaper || ShowsGemini || !TopMost || (_apiIsOpenCodeGo && go != null
                 && go.Rolling.ResetsAt.HasValue && go.Rolling.ResetsAt.Value > DateTimeOffset.UtcNow));
         }
     }

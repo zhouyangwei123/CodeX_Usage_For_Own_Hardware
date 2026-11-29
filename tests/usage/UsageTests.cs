@@ -199,7 +199,9 @@ internal static class UsageTests
             Check(!CcusageImport.Parse(input.Replace("\"inputTokens\":10", "\"missingPricing\":true,\"inputTokens\":10")).ImportedApiEstimateUsd.HasValue, "unknown model pricing remains unknown");
         });
         Test("offscreen native usage panel rendering", delegate {
-            Write("one", Meta("synthetic-session-001", null) + Event(10000, 400, true, 1));
+            Write("one", Meta("synthetic-session-001", null) + Event(149000000, 1000000, true, 1));
+            Write("two", Meta("synthetic-session-002", null).Replace("synthetic-model", "second-model") + Event(49900000, 100000, true, 2));
+            Write("three", Meta("synthetic-session-003", null).Split('\n')[0] + "\n" + Event(50000000, 0, true, 3));
             using (LocalUsageService service = new LocalUsageService(Home))
             {
                 service.RefreshAsync().Wait();
@@ -211,7 +213,23 @@ internal static class UsageTests
                     using (Bitmap bitmap = new Bitmap(panel.Width, panel.Height))
                     { panel.DrawToBitmap(bitmap, panel.ClientRectangle); bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "usage-panel.png")); }
                     DataGridView grid = panel.Controls.Find("usageGrid", true).OfType<DataGridView>().Single();
-                    Check(grid.Rows.Count == 1 && grid.Columns.Count == 6 && Convert.ToInt64(grid.Rows[0].Cells[5].Value) == 10400, "table renders synthetic stats");
+                    Check(grid.Rows.Count == 3 && grid.Columns.Count == 6, "table renders synthetic stats");
+                    var largest = grid.Rows.Cast<DataGridViewRow>().Single(row => Convert.ToInt64(row.Cells[5].Value) == 150000000);
+                    Check((string)largest.Cells[5].FormattedValue == "1.5 亿" && largest.Cells[5].ToolTipText == "150,000,000 Token",
+                        "compact cell display preserves exact count and tooltip");
+                    Check(panel.Controls.Find("usageSummary", true).Single().Text == "2.5 亿", "compact local total");
+                    var details = panel.Controls.Find("usageDetails", true).OfType<TabControl>().Single();
+                    details.SelectedIndex = 1;
+                    var models = panel.Controls.Find("usageModelsGrid", true).OfType<DataGridView>().Single();
+                    Check(models.Rows.Count == 3 && (string)models.Rows[0].Cells[0].Value == "synthetic-model" &&
+                        (decimal)models.Rows[0].Cells[2].Value == 0.6m, "model ratio uses all local tokens");
+                    Check(models.Rows.Cast<DataGridViewRow>().Any(row =>
+                        (string)row.Cells[0].Value == "未知模型" && (decimal)row.Cells[2].Value == 0.2m),
+                        "unknown-model tokens remain in the denominator");
+                    panel.Controls.Find("usageSource", true).OfType<ComboBox>().Single().SelectedIndex = 0;
+                    Check(details.TabPages[1].Text == "本机模型占比" && grid.Rows.Count == 0 &&
+                        models.Rows.Count == 3 && (decimal)models.Rows[0].Cells[2].Value == 0.6m,
+                        "account view keeps its table independent from the local breakdown");
                 }
             }
         });

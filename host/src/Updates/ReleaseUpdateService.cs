@@ -20,6 +20,8 @@ namespace CodexToolsHost.Updates
         public DateTimeOffset? LastSuccessUtc { get; internal set; }
         public DateTimeOffset? NextCheckUtc { get; internal set; }
         public bool AutoChecksEnabled { get; internal set; }
+        public bool DownloadsR02 { get; internal set; }
+        public string DownloadPath { get; internal set; }
     }
     internal sealed class ReleaseHttpResponse
     {
@@ -40,6 +42,8 @@ namespace CodexToolsHost.Updates
         private readonly IUpdateTimer _timer;
         private readonly Func<DateTimeOffset> _now;
         private readonly ReleaseCache _cache;
+        private R02ReleaseDownload _download;
+        private string _downloadPath;
         private bool _started, _enabled, _disposed;
         private Task _inFlight;
         private CancellationTokenSource _cancellation;
@@ -59,12 +63,17 @@ namespace CodexToolsHost.Updates
                         CurrentVersion = _currentVersion, LatestTag = _latest == null ? null : _latest.Tag,
                         ReleaseUrl = _latest == null ? null : _latest.Url, State = _state, StatusMessage = _message,
                         LastAttemptUtc = _lastAttempt, LastSuccessUtc = _lastSuccess, NextCheckUtc = _nextCheck,
-                        AutoChecksEnabled = _enabled
+                        AutoChecksEnabled = _enabled, DownloadsR02 = _download != null, DownloadPath = _downloadPath
                     };
             }
         }
         public ReleaseUpdateService(Version currentVersion, string cacheDirectory)
             : this(currentVersion, cacheDirectory, new GitHubReleaseTransport(currentVersion), new UpdateTimer(), delegate { return DateTimeOffset.UtcNow; }) { }
+        public ReleaseUpdateService(Version currentVersion, string cacheDirectory, bool downloadR02)
+            : this(currentVersion, cacheDirectory)
+        {
+            if (downloadR02) _download = new R02ReleaseDownload(cacheDirectory);
+        }
         internal ReleaseUpdateService(Version currentVersion, string cacheDirectory, IReleaseTransport transport, IUpdateTimer timer, Func<DateTimeOffset> now)
         {
             if (currentVersion == null) throw new ArgumentNullException("currentVersion");
@@ -117,7 +126,8 @@ namespace CodexToolsHost.Updates
                 cancellation = new CancellationTokenSource(); _cancellation = cancellation;
                 _timer.Stop(); _nextCheck = null;
                 _lastAttempt = _now(); _state = UpdateCheckState.Checking; _message = "正在检查更新…";
-                etag = _etag; cached = _latest;
+                cached = _latest;
+                etag = _download != null && (cached == null || cached.Asset == null) ? null : _etag;
             }
             NotifyChanged();
             Task.Run(delegate { return RunCheckAsync(cancellation, completion, etag, cached); });
@@ -131,6 +141,7 @@ namespace CodexToolsHost.Updates
             TimeSpan? retryAfter = null;
             UpdateCheckState state = UpdateCheckState.Failed;
             string message = "检查失败；请稍后重试";
+            string downloadPath = null;
             try
             {
                 ReleaseHttpResponse response = await _transport.GetAsync(etag, cancellation.Token).ConfigureAwait(false);
@@ -144,7 +155,7 @@ namespace CodexToolsHost.Updates
                 }
                 else if (response.StatusCode == 200)
                 {
-                    release = ReleaseRecord.Parse(response.Body);
+                    release = ReleaseRecord.Parse(response.Body, _download != null);
                     if (release != null) { success = true; newEtag = GitHubReleaseTransport.NormalizeETag(response.ETag); }
                     else { state = UpdateCheckState.NoRelease; message = "暂无可用的正式版本（草稿或预发布版本已排除）"; }
                 }
@@ -164,6 +175,25 @@ namespace CodexToolsHost.Updates
                     bool newer = release.Version.CompareTo(ReleaseVersion.FromVersion(_currentVersion)) > 0;
                     state = newer ? UpdateCheckState.UpdateAvailable : UpdateCheckState.UpToDate;
                     message = newer ? "发现新版本 " + release.Tag : "当前已是最新正式版本";
+                    if (newer && _download != null)
+                    {
+                        if (release.Asset == null) message += "。等待带 SHA-256 的 R0.2 安装包。";
+                        else
+                        {
+                            try
+                            {
+                                downloadPath = await _download.DownloadAsync(release.Asset, release.Tag,
+                                    cancellation.Token).ConfigureAwait(false);
+                                message += "。R0.2 安装包已下载并校验。";
+                            }
+                            catch (Exception)
+                            {
+                                cancellation.Token.ThrowIfCancellationRequested();
+                                failed = true;
+                                message += "。R0.2 安装包下载或校验失败。";
+                            }
+                        }
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -182,7 +212,8 @@ namespace CodexToolsHost.Updates
                     { state = UpdateCheckState.Cancelled; message = "检查已取消；保留上次成功记录"; success = false; failed = false; }
                     _state = state; _message = message;
                     if (success)
-                    { _latest = release; _etag = newEtag; _lastSuccess = _now(); savedAt = _lastSuccess; }
+                    { _latest = release; _etag = newEtag; _lastSuccess = _now(); savedAt = _lastSuccess;
+                        _downloadPath = downloadPath; }
                     _failureCount = failed ? Math.Min(_failureCount + 1, 7) : 0;
                     if (_started && _enabled)
                     {
@@ -238,8 +269,10 @@ namespace CodexToolsHost.Updates
     {
         internal readonly string Tag, Url;
         internal readonly ReleaseVersion Version;
-        internal ReleaseRecord(string tag, string url, ReleaseVersion version) { Tag = tag; Url = url; Version = version; }
-        internal static ReleaseRecord Parse(string json)
+        internal readonly R02ReleaseAsset Asset;
+        internal ReleaseRecord(string tag, string url, ReleaseVersion version, R02ReleaseAsset asset = null)
+        { Tag = tag; Url = url; Version = version; Asset = asset; }
+        internal static ReleaseRecord Parse(string json, bool downloadR02 = false)
         {
             if (String.IsNullOrEmpty(json) || json.Length > GitHubReleaseTransport.MaximumResponseBytes) throw new InvalidDataException("Invalid release response size.");
             var serializer = new JavaScriptSerializer { MaxJsonLength = GitHubReleaseTransport.MaximumResponseBytes, RecursionLimit = 32 };
@@ -256,7 +289,7 @@ namespace CodexToolsHost.Updates
             if (version.IsPrerelease) return null;
             Uri url;
             if (!ReleaseLink.TryGet((string)urlObject, tag, out url)) throw new InvalidDataException("Invalid release page.");
-            return new ReleaseRecord(tag, url.AbsoluteUri, version);
+            return new ReleaseRecord(tag, url.AbsoluteUri, version, downloadR02 ? R02ReleaseAsset.FromRelease(data, url, tag) : null);
         }
     }
     internal sealed class ReleaseCache

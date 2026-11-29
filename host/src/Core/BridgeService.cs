@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,6 +9,7 @@ using CodexToolsHost.Actions;
 using CodexToolsHost.Mijia;
 using CodexToolsHost.Model;
 using CodexToolsHost.Monitor;
+using CodexToolsHost.Paper;
 using CodexToolsHost.Protocol;
 using CodexToolsHost.Quota;
 using CodexToolsHost.Usage;
@@ -35,6 +37,8 @@ namespace CodexToolsHost.Core
         private int _firmwareMinor;
         private int _firmwareUpdateActive;
         private string _appliedSerialPort;
+        private volatile R02DeviceInfo _paperIdentity;
+        private volatile bool _firmwareUpdating;
         private readonly object _pageSync = new object();
         private const int OledPageCooldownMs = 500;
         private int _lastOledPageChangeMs;
@@ -50,9 +54,15 @@ namespace CodexToolsHost.Core
         public event Action DeviceDisconnected;
         public event Action<PcMetricsSnapshot> PcMetricsChanged;
         public event Action UsageScopeChanged;
+        public event Action PaperIdentified;
 
         public BridgeService(AppConfig config)
-            : this(config, new SerialLink(config.SerialPort),
+            : this(config, false)
+        {
+        }
+
+        public BridgeService(AppConfig config, bool useR02)
+            : this(config, new SerialLink(config.SerialPort, useR02),
                    CodexStatusProvider.CreateDefault(config.CodexRefreshSeconds),
                    new DesktopLogStatusMonitor(),
                    new ApiBalanceProvider(config.DeepSeekApiKey, config.DeepSeekBaseUrl,
@@ -61,6 +71,8 @@ namespace CodexToolsHost.Core
                    new OpenCodeGoQuotaProvider(config.OpenCodeGoApiKey,
                        config.OpenCodeGoRefreshSeconds))
         {
+            UsesPaper = useR02;
+            if (useR02) Paper = new PaperClient(_link, () => CanSyncPaper);
         }
 
         internal BridgeService(AppConfig config, IDeviceLink link,
@@ -118,7 +130,18 @@ namespace CodexToolsHost.Core
 
         public bool IsDeviceConnected { get { return _link.IsConnected; } }
         public string DevicePort { get { return _link.PortName; } }
-        public bool SupportsUsbUpdate { get { return _firmwareMajor > 0 || _firmwareMinor >= 9; } }
+        public bool UsesPaper { get; private set; }
+        public PaperClient Paper { get; private set; }
+        public R02DeviceInfo PaperIdentity { get { return _paperIdentity; } }
+        public bool CanSyncPaper
+        {
+            get
+            {
+                var identity = _paperIdentity;
+                return !_firmwareUpdating && _link.IsConnected && identity != null && identity.PageProtocol == 1;
+            }
+        }
+        public bool SupportsUsbUpdate { get { return UsesPaper ? _paperIdentity != null : _firmwareMajor > 0 || _firmwareMinor >= 9; } }
 
         public bool IsFirmwareUpdateInProgress { get { return Volatile.Read(ref _firmwareUpdateActive)!=0; } }
         public bool TryBeginFirmwareUpdate() { return Interlocked.CompareExchange(ref _firmwareUpdateActive,1,0)==0; }
@@ -139,6 +162,65 @@ namespace CodexToolsHost.Core
 
         public void PauseDeviceForUpdate() { _link.Pause(); }
         public void ResumeDeviceAfterUpdate() { _link.Start(); }
+
+        public void EnterR02FirmwareUpdate(string serial, bool connected)
+        {
+            _firmwareUpdating = true;
+            if (!connected) { _link.Pause(); return; }
+            var identity = _paperIdentity;
+            if (!_link.IsConnected || identity == null || identity.Serial != serial ||
+                !string.Equals(R02DeviceInfo.FindWindowsPort(serial), _link.PortName, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("当前连接的 R0.2 已变化。请重新选择设备。");
+            var acknowledged = new TaskCompletionSource<bool>();
+            Action<byte, byte[]> receive = (type, payload) => {
+                if (type == FrameCodec.MsgAck && payload.Length == 2 &&
+                    payload[0] == FrameCodec.MsgEnterDfu && payload[1] == 0)
+                    acknowledged.TrySetResult(true);
+            };
+            _link.FrameReceived += receive;
+            try
+            {
+                if (!_link.Send(FrameCodec.MsgEnterDfu, Encoding.ASCII.GetBytes("NMTDFU01")) ||
+                    !acknowledged.Task.Wait(1700))
+                    throw new IOException("设备没有确认进入 DFU。");
+            }
+            finally
+            {
+                _link.FrameReceived -= receive;
+                _link.Pause();
+            }
+        }
+
+        public bool ConfirmR02Firmware(string serial, string version)
+        {
+            var stop = System.Diagnostics.Stopwatch.StartNew();
+            string port;
+            do
+            {
+                port = R02DeviceInfo.FindWindowsPort(serial);
+                if (port == null) Thread.Sleep(400);
+            } while (port == null && stop.ElapsedMilliseconds < 10000);
+            if (port == null) return false;
+            _link.ConfigurePort(port);
+            _link.Start();
+            stop.Restart();
+            while (stop.ElapsedMilliseconds < 8000)
+            {
+                var identity = _paperIdentity;
+                if (_link.IsConnected && identity != null && identity.Serial == serial && identity.Version == version)
+                    return true;
+                Thread.Sleep(80);
+            }
+            return false;
+        }
+
+        public void FinishR02FirmwareUpdate()
+        {
+            _firmwareUpdating = false;
+            _link.ConfigurePort(_appliedSerialPort);
+            _link.Start();
+            if (_paperIdentity != null) RaisePaperIdentified();
+        }
         public ICodexStatusSource Codex { get { return _codex; } }
         public IDeepSeekSource DeepSeek { get { return _deepseek; } }
         public IOpenCodeGoQuotaSource OpenCodeGo { get { return _openCodeGo; } }
@@ -233,6 +315,7 @@ namespace CodexToolsHost.Core
         private void OnDeviceDisconnected()
         {
             _firmwareMajor = _firmwareMinor = 0;
+            _paperIdentity = null;
             RaiseStatus(BuildSummaryText());
             var balloon = Balloon;
             if (balloon != null) balloon("设备已断开，正在自动重连…");
@@ -262,6 +345,7 @@ namespace CodexToolsHost.Core
         {
             /* 主机可能晚于 MCU 启动，主动请求 INFO，避免错过设备上电时的一次性上报。 */
             _link.Send(FrameCodec.MsgCfgReq, new byte[0]);
+            if (UsesPaper) return;
             SendRgb(_config.Rgb.Mode);
             SendRgbStatusColors();
             _link.Send(FrameCodec.MsgOledCfg, new byte[] { (byte)_config.OledAddress, (byte)_config.OledDriver });
@@ -275,6 +359,7 @@ namespace CodexToolsHost.Core
         private void SendStatus()
         {
             if (!_link.IsConnected) return;
+            if (UsesPaper && _paperIdentity == null) return;
             QuotaSnapshot quota = _codex.Quota ?? QuotaSnapshot.EmptyStale();
             var payload = new List<byte>();
             payload.Add((byte)Math.Max(0, Math.Min(5, _status == null ? _codex.State : _status.State)));
@@ -316,10 +401,10 @@ namespace CodexToolsHost.Core
             switch (type)
             {
                 case FrameCodec.MsgEvtButton:
-                    HandleButtonEvent(payload);
+                    if (!UsesPaper) HandleButtonEvent(payload);
                     break;
                 case FrameCodec.MsgEvtEncoder:
-                    HandleEncoderEvent(payload);
+                    if (!UsesPaper) HandleEncoderEvent(payload);
                     break;
                 case FrameCodec.MsgInfo:
                     HandleInfo(payload);
@@ -370,6 +455,19 @@ namespace CodexToolsHost.Core
 
         private void HandleInfo(byte[] payload)
         {
+            if (UsesPaper)
+            {
+                var info = R02DeviceInfo.Parse(payload);
+                if (info == null) return;
+                var current = _paperIdentity;
+                bool identified = current == null || current.Serial != info.Serial || current.Version != info.Version
+                    || current.PageProtocol != info.PageProtocol || current.SupportsStartupPage != info.SupportsStartupPage;
+                if (identified) _paperIdentity = info;
+                RaiseStatus("R0.2 · 固件 " + info.Version + " · " + DevicePort);
+                if (!_firmwareUpdating && identified) RaisePaperIdentified();
+                SendStatus();
+                return;
+            }
             if (payload == null || payload.Length < 9) return;
             _firmwareMajor = payload[0];
             _firmwareMinor = payload[1];
@@ -388,6 +486,12 @@ namespace CodexToolsHost.Core
             SendPcMetrics();
             if (SupportsUsagePage && _config.DefaultOledPage == 4) SetOledPage(4);
             SendOledUsage();
+        }
+
+        private void RaisePaperIdentified()
+        {
+            var handler = PaperIdentified;
+            if (handler != null) handler();
         }
 
         /* ---------- IHostService ---------- */
@@ -693,6 +797,7 @@ namespace CodexToolsHost.Core
             _openCodeGo.Dispose();
             _mijia.Dispose();
             _pcMonitor.Dispose();
+            if (Paper != null) Paper.Dispose();
             _link.Dispose();
         }
     }

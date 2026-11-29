@@ -72,7 +72,7 @@ namespace CodexToolsHost.Tests
                         style.SelectedIndex = 1; config.QuotaHudScalePercent = 90;
                         form.SyncHudSettingsFromConfig();
                         checks["traySyncPreservesUnappliedOtherFields"] = style.SelectedIndex == 1
-                            && ((ComboBox)form.Controls.Find("hudScale", true).Single()).SelectedIndex == 2;
+                            && ((NumericUpDown)form.Controls.Find("hudScale", true).Single()).Value == 90;
                         config.QuotaHudStyle = "glass"; config.Save();
                         style.SelectedIndex = 0; style.SelectedIndex = 1;
                         int notificationsBeforeFailure = changed;

@@ -229,7 +229,7 @@ namespace CodexToolsHost.UI
             using (GraphicsPath path = RoundedRectangle(rectangle, radius)) graphics.FillPath(brush, path);
         }
 
-        private static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)
+        internal static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)
         {
             float diameter = Math.Min(radius * 2, Math.Min(rectangle.Width, rectangle.Height));
             GraphicsPath path = new GraphicsPath();
