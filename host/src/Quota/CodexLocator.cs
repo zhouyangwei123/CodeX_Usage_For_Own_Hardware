@@ -6,10 +6,18 @@ namespace CodexToolsHost.Quota
 {
     public static class CodexLocator
     {
+        internal static string BundledBinDirectory
+        {
+            get
+            {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                return Path.Combine(local, "OpenAI", "Codex", "bin");
+            }
+        }
+
         public static string Find()
         {
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string binRoot = Path.Combine(localAppData, "OpenAI", "Codex", "bin");
+            string binRoot = BundledBinDirectory;
             var candidates = new List<FileInfo>();
             if (Directory.Exists(binRoot))
             {

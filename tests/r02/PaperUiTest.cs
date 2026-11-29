@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -27,6 +29,15 @@ internal static class PaperUiTest
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr desktop);
+
+    [DllImport("user32.dll")]
+    private static extern bool CloseDesktop(IntPtr desktop);
+
     private static object CreateInternal(Type type, params object[] args)
     {
         return Activator.CreateInstance(type, Instance, null, args, null);
@@ -40,7 +51,7 @@ internal static class PaperUiTest
             Console.WriteLine(Environment.GetEnvironmentVariable(AgyAutoUpdateVariable));
             return 0;
         }
-        try { return Run(args); }
+        try { return RunOnPrivateDesktop(args); }
         catch (Exception error)
         {
             var cause = error.GetBaseException();
@@ -48,6 +59,40 @@ internal static class PaperUiTest
             Console.Error.WriteLine(cause.StackTrace);
             return 1;
         }
+    }
+
+    private static int RunOnPrivateDesktop(string[] args)
+    {
+        IntPtr desktop = CreateDesktop("CodeXPaperTests-" + Guid.NewGuid().ToString("N"),
+            IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, IntPtr.Zero);
+        if (desktop == IntPtr.Zero) throw new Win32Exception();
+        try
+        {
+            int result = 1;
+            Exception failure = null;
+            var worker = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    if (!SetThreadDesktop(desktop)) throw new Win32Exception();
+                    result = Run(args);
+                }
+                catch (Exception error) { failure = error; }
+            });
+            worker.IsBackground = true;
+            worker.SetApartmentState(System.Threading.ApartmentState.STA);
+            worker.Start();
+            var deadline = Stopwatch.StartNew();
+            while (worker.IsAlive && deadline.ElapsedMilliseconds < 25000)
+            {
+                Application.DoEvents();
+                worker.Join(10);
+            }
+            if (worker.IsAlive) throw new TimeoutException("Private desktop UI tests did not finish");
+            if (failure != null) throw failure;
+            return result;
+        }
+        finally { CloseDesktop(desktop); }
     }
 
     private static int Run(string[] args)

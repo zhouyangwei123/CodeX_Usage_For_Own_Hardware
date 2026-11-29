@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -12,7 +13,7 @@ namespace CodexToolsHost.Quota
 {
     /// <summary>
     /// 桌面版 Codex 真实运行状态监视器。
-    /// 桌面 app-server（WindowsApps 里的 codex.exe）通过 SQLite 结构化日志
+    /// 桌面 app-server 通过 SQLite 结构化日志
     /// （~/.codex/logs_*.sqlite）记录 app-server 事件（item/started、item/reasoning/textDelta、
     /// guardianWarning、item/completed 等）。本组件以只读方式轮询该日志库，
     /// 推导 IDLE/RUNNING(思考/运行)/WAITING(等待答复)/ERROR/COMPLETE/OFFLINE 状态，
@@ -60,6 +61,7 @@ namespace CodexToolsHost.Quota
         private DateTime _lastEventUtc = DateTime.UtcNow;
         private DateTime _completeAtUtc = DateTime.MinValue;
         private int _activeItems;
+        private bool _turnInProgress;
 
         public DesktopLogStatusMonitor()
         {
@@ -184,9 +186,10 @@ namespace CodexToolsHost.Quota
             }
 
             string uuid = FindDesktopProcessUuid(db);
+            bool processChanged;
             lock (_sync)
             {
-                bool processChanged = !string.Equals(_desktopUuid, uuid, StringComparison.Ordinal);
+                processChanged = !string.Equals(_desktopUuid, uuid, StringComparison.Ordinal);
                 _desktopUuid = uuid;
                 if (uuid == null) _desktopPid = 0;
                 if (processChanged)
@@ -194,12 +197,15 @@ namespace CodexToolsHost.Quota
                     /* 新 app-server 进程不能继承旧进程的游标或活动计数。 */
                     _lastRowId = 0;
                     _activeItems = 0;
+                    _turnInProgress = false;
                     _lastEventUtc = now;
                     _completeAtUtc = DateTime.MinValue;
                 }
             }
             if (uuid == null && _state != CodexStateOffline)
                 SetState(CodexStateOffline, "DESKTOP OFF");
+            else if (uuid != null && processChanged)
+                SetState(CodexStateIdle, "IDLE");
         }
 
         /* 从当前进程列表定位桌面 app-server，再读取其最新 uuid。
@@ -210,12 +216,22 @@ namespace CodexToolsHost.Quota
             Process[] processes;
             try { processes = Process.GetProcessesByName("codex"); }
             catch (Exception) { return null; }
+            Dictionary<int, int> parents = null;
             foreach (Process process in processes)
             {
                 try
                 {
                     int pid = process.Id;
-                    if (!IsDesktopCodexProcess(pid)) continue;
+                    string image = process.MainModule == null ? null : process.MainModule.FileName;
+                    string parentImage = null;
+                    if (IsBundledCodexImage(image))
+                    {
+                        if (parents == null) parents = ReadCodexParents();
+                        int parentPid;
+                        if (parents.TryGetValue(pid, out parentPid))
+                            parentImage = ParentImage(process, parentPid);
+                    }
+                    if (!RecognizesDesktopExecutable(image, parentImage)) continue;
                     var rows = QueryStrings(db,
                         "SELECT process_uuid, id FROM logs WHERE process_uuid LIKE ? ORDER BY id DESC LIMIT 1",
                         delegate(SqliteReader r)
@@ -244,19 +260,57 @@ namespace CodexToolsHost.Quota
             return int.TryParse(pidText, out pid) ? pid : 0;
         }
 
-        private static bool IsDesktopCodexProcess(int pid)
+        private static Dictionary<int, int> ReadCodexParents()
         {
+            var parents = new Dictionary<int, int>();
             try
             {
-                using (Process p = Process.GetProcessById(pid))
+                using (var searcher = new ManagementObjectSearcher(
+                    "SELECT ProcessId, ParentProcessId FROM Win32_Process WHERE Name = 'codex.exe'"))
+                using (var rows = searcher.Get())
                 {
-                    if (!p.ProcessName.Equals("codex", StringComparison.OrdinalIgnoreCase)) return false;
-                    string path = p.MainModule == null ? "" : p.MainModule.FileName;
-                    return path.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0
-                        && path.IndexOf("OpenAI.Codex", StringComparison.OrdinalIgnoreCase) >= 0;
+                    foreach (ManagementObject row in rows)
+                    {
+                        using (row)
+                            parents[Convert.ToInt32(row["ProcessId"])] = Convert.ToInt32(row["ParentProcessId"]);
+                    }
                 }
             }
-            catch (Exception) { return false; }
+            catch (Exception) { }
+            return parents;
+        }
+
+        private static string ParentImage(Process child, int parentPid)
+        {
+            using (Process parent = Process.GetProcessById(parentPid))
+            {
+                // A newer process with this PID cannot have started the child.
+                return parent.StartTime <= child.StartTime && parent.MainModule != null
+                    ? parent.MainModule.FileName : null;
+            }
+        }
+
+        internal static bool RecognizesDesktopExecutable(string image, string parentImage)
+        {
+            if (!string.Equals(Path.GetFileName(image), "codex.exe", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (IsPackagedCodexImage(image)) return true;
+            // The desktop and our quota client can run the same cached executable.
+            if (!IsBundledCodexImage(image) || !IsPackagedCodexImage(parentImage)) return false;
+            string parentName = Path.GetFileName(parentImage);
+            return string.Equals(parentName, "ChatGPT.exe", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(parentName, "codex.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsPackagedCodexImage(string image)
+        {
+            return image != null && image.IndexOf(@"\WindowsApps\OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsBundledCodexImage(string image)
+        {
+            return image != null && image.StartsWith(CodexLocator.BundledBinDirectory + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
         }
 
         private void ProcessNewRows(string db)
@@ -326,7 +380,7 @@ namespace CodexToolsHost.Quota
                 case "item/completed":
                     _lastEventUtc = now;
                     if (_activeItems > 0) _activeItems--;
-                    if (_activeItems == 0)
+                    if (_activeItems == 0 && !_turnInProgress)
                     {
                         SetState(CodexStateComplete, "DONE");
                         _completeAtUtc = now;
@@ -335,12 +389,14 @@ namespace CodexToolsHost.Quota
                 case "turn/started":
                     _lastEventUtc = now;
                     _activeItems = 0;
+                    _turnInProgress = true;
                     SetState(CodexStateRunning, "RUN");
                     break;
                 case "turn/completed":
                     /* turn/completed 是权威终态，必须覆盖丢失 item/completed 造成的残留计数。 */
                     _lastEventUtc = now;
                     _activeItems = 0;
+                    _turnInProgress = false;
                     SetState(CodexStateComplete, "DONE");
                     _completeAtUtc = now;
                     break;
@@ -381,11 +437,13 @@ namespace CodexToolsHost.Quota
                 case "error":
                     _lastEventUtc = now;
                     _activeItems = 0;
+                    _turnInProgress = false;
                     SetState(CodexStateError, "ERROR");
                     break;
                 case "thread/closed":
                     _lastEventUtc = now;
                     _activeItems = 0;
+                    _turnInProgress = false;
                     SetState(CodexStateComplete, "DONE");
                     _completeAtUtc = now;
                     break;
@@ -402,7 +460,11 @@ namespace CodexToolsHost.Quota
             if (state == CodexStateRunning)
             {
                 if ((now - _lastEventUtc).TotalMilliseconds > RunningIdleTimeoutMs)
+                {
+                    _turnInProgress = false;
+                    _activeItems = 0;
                     SetState(CodexStateIdle, "IDLE");
+                }
             }
             else if (state == CodexStateComplete)
             {

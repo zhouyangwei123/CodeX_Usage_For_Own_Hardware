@@ -6,6 +6,8 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using CodexToolsHost.Core;
@@ -76,6 +78,17 @@ internal static class PaperHostTests
 
     public static int Main(string[] args)
     {
+        Directory.CreateDirectory(args[0]);
+        try
+        {
+            CheckDesktopActivity();
+            CheckAntigravityActivity(args[0]);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error.GetBaseException().Message);
+            return 1;
+        }
         var source = Report(SampleTime, new List<UsageActivityEvent> {
             Activity(SampleTime.AddHours(-1).AddSeconds(-1), 99, 99),
             Activity(SampleTime.AddHours(-1), 20, 3),
@@ -140,7 +153,6 @@ internal static class PaperHostTests
                 driver.Startup.ImageCrc == startupCrc, "startup text and bitmap CRC can be read back");
         }
 
-        Directory.CreateDirectory(args[0]);
         try
         {
             CheckStatisticsStartup(info, Path.Combine(args[0], "startup-fixture"), false);
@@ -161,6 +173,101 @@ internal static class PaperHostTests
         return 0;
     }
 
+    private static void CheckDesktopActivity()
+    {
+        var type = typeof(DesktopLogStatusMonitor);
+        var processEvent = type.GetMethod("ProcessEvent", BindingFlags.Instance | BindingFlags.NonPublic);
+        using (var monitor = new DesktopLogStatusMonitor())
+        {
+            Action<string> send = name => processEvent.Invoke(monitor, new object[] {
+                "app-server event: " + name + " targeted_connections=1"
+            });
+            send("turn/started");
+            send("item/started");
+            send("item/completed");
+            Check(monitor.State == DesktopLogStatusMonitor.CodexStateRunning,
+                "an intermediate item completion keeps an active Codex turn running");
+            send("guardianWarning");
+            send("item/completed");
+            Check(monitor.State == DesktopLogStatusMonitor.CodexStateWaiting,
+                "an item completion does not clear a waiting approval");
+            send("turn/completed");
+            Check(monitor.State == DesktopLogStatusMonitor.CodexStateComplete,
+                "turn completion ends desktop activity");
+        }
+
+        var recognize = type.GetMethod("RecognizesDesktopExecutable", BindingFlags.Static | BindingFlags.NonPublic);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string bundled = Path.Combine(local, "OpenAI", "Codex", "bin", "build", "codex.exe");
+        const string package = @"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0\app\";
+        var packaged = package + "ChatGPT.exe";
+        Func<string, string, bool> matches = (image, parent) =>
+            (bool)recognize.Invoke(null, new object[] { image, parent });
+        Check(matches(package + @"resources\codex.exe", null) && matches(bundled, packaged) &&
+            !matches(bundled, @"C:\Tools\CodexToolsHost-R02.exe") &&
+            !matches(bundled, @"C:\Tools\ChatGPT.exe") &&
+            !matches(Path.Combine(local, "OpenAI", "Codex", "bin-old", "codex.exe"), packaged),
+            "desktop discovery includes the packaged app's cached Codex child and excludes the quota service");
+    }
+
+    private static void CheckAntigravityActivity(string output)
+    {
+        Type monitor = typeof(BridgeService).Assembly.GetType("CodexToolsHost.Quota.AntigravityActivity", true);
+        var query = monitor.GetMethod("HasRunningConversation", BindingFlags.Static | BindingFlags.NonPublic);
+        var getLedState = typeof(BridgeService).GetMethod("GetPaperState", BindingFlags.Static | BindingFlags.NonPublic);
+        var started = new DateTimeOffset(2026, 11, 29, 11, 0, 0, TimeSpan.Zero);
+        string database = Path.Combine(output, "状态-" + Guid.NewGuid().ToString("N") + ".db");
+        IntPtr writer;
+        int open = sqlite3_open_v2(Encoding.UTF8.GetBytes(database + "\0"), out writer, 6, IntPtr.Zero);
+        try
+        {
+            Check(open == 0, "create Antigravity WAL database fixture");
+            Action<string> write = sql => {
+                if (sqlite3_exec(writer, sql, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) != 0)
+                    throw new InvalidOperationException("failed to write Antigravity database fixture");
+            };
+            Func<bool> running = () => (bool)query.Invoke(null, new object[] { database, started });
+            write("PRAGMA journal_mode=WAL; CREATE TABLE conversation_summaries " +
+                "(status TEXT, not_fully_idle INTEGER, killed INTEGER, last_modified_time TEXT); " +
+                "INSERT INTO conversation_summaries VALUES " +
+                "('CASCADE_RUN_STATUS_RUNNING', 1, 0, '0001-01-01 00:00:00+00:00'), " +
+                "('CASCADE_RUN_STATUS_RUNNING', 1, 0, '2026-11-29 10:59:00+00:00'), " +
+                "('CASCADE_RUN_STATUS_RUNNING', 1, 1, '2026-11-29 11:01:00+00:00'), " +
+                "('CASCADE_RUN_STATUS_IDLE', 1, 0, '2026-11-29 11:02:00+00:00');");
+            Check(!running(), "ignore idle, canceled and stale Antigravity conversations");
+            write("INSERT INTO conversation_summaries VALUES " +
+                "('CASCADE_RUN_STATUS_RUNNING', 1, 0, '2026-11-29 11:03:00.1234567+00:00'), " +
+                "('CASCADE_RUN_STATUS_RUNNING', 1, 0, '2026-11-29 11:04:00+00:00');");
+            Check(running(), "read committed Antigravity running WAL updates with the app open");
+            write("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE' " +
+                "WHERE last_modified_time='2026-11-29 11:04:00+00:00';");
+            Check(running(), "another active Antigravity conversation keeps the LED in running mode");
+            write("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE' " +
+                "WHERE last_modified_time='2026-11-29 11:03:00.1234567+00:00';");
+            Check(!running(), "the last Antigravity completion clears running state");
+        }
+        finally
+        {
+            if (writer != IntPtr.Zero) sqlite3_close(writer);
+            File.Delete(database);
+        }
+        Check(!(bool)query.Invoke(null, new object[] { database, started }) && !File.Exists(database),
+            "missing Antigravity database stays inactive without creating a file");
+        Func<int, bool, int> led = (state, active) => (int)getLedState.Invoke(null, new object[] { state, active });
+        Check(led(1, true) == 2 && led(0, true) == 2 && led(3, true) == 3 &&
+            led(2, false) == 2 && led(1, false) == 1 && led(5, false) == 5,
+            "Gemini shares fast breathing and Codex approval keeps steady light");
+    }
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_open_v2(byte[] filename, out IntPtr db, int flags, IntPtr vfs);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, ExactSpelling = true)]
+    private static extern int sqlite3_exec(IntPtr db, string sql, IntPtr callback, IntPtr context, IntPtr errmsg);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_close(IntPtr db);
+
     private static void CheckStatisticsStartup(byte[] info, string usageHome, bool retry)
     {
         Directory.CreateDirectory(Path.Combine(usageHome, "sessions"));
@@ -173,6 +280,9 @@ internal static class PaperHostTests
         {
             Set(bridge, "UsesPaper", true);
             Set(bridge, "Paper", new PaperClient(link, () => bridge.CanSyncPaper));
+            int running = 0;
+            var activity = typeof(BridgeService).GetField("_readAntigravityActivity", BindingFlags.Instance | BindingFlags.NonPublic);
+            activity.SetValue(bridge, new Func<bool>(() => Volatile.Read(ref running) != 0));
             using (var sync = new PaperSync(bridge, usage))
             {
                 bridge.Start();
@@ -199,6 +309,15 @@ internal static class PaperHostTests
                 codex.FinishRefresh();
                 Check(SpinWait.SpinUntil(() => sync.LastStatisticsSync.HasValue, 1800),
                     "startup records both statistics pages after acknowledgement");
+                if (!retry)
+                {
+                    Volatile.Write(ref running, 1);
+                    Check(SpinWait.SpinUntil(() => link.LastStatusState == 2, 1800),
+                        "Antigravity activity is sent to R0.2 as the running STATUS byte");
+                    Volatile.Write(ref running, 0);
+                    Check(SpinWait.SpinUntil(() => link.LastStatusState == 1, 1800),
+                        "completed Antigravity activity is sent to R0.2 as the idle STATUS byte");
+                }
             }
         }
     }
@@ -246,6 +365,8 @@ internal static class PaperHostTests
         private byte _page;
         private readonly List<Tuple<byte, uint>> completed = new List<Tuple<byte, uint>>();
         private readonly bool failFirstQuotaBegin;
+        private int lastStatusState = -1;
+        public int LastStatusState { get { return Volatile.Read(ref lastStatusState); } }
         public bool QuotaBeginFailed { get; private set; }
 
         public SimulatedPaperLink(bool failFirstQuotaBegin = false)
@@ -266,6 +387,11 @@ internal static class PaperHostTests
 
         public bool Send(byte type, byte[] bytes)
         {
+            if (type == FrameCodec.MsgStatus)
+            {
+                Volatile.Write(ref lastStatusState, bytes[0]);
+                return true;
+            }
             if (type == FrameCodec.MsgPaperBegin)
             {
                 if (bytes[0] == 0 && failFirstQuotaBegin && !QuotaBeginFailed)

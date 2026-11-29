@@ -12,7 +12,8 @@ if($LASTEXITCODE -ne 0){throw 'Native usage tests compile failed'}
 & "$out\native.exe" --selftest
 if($LASTEXITCODE -ne 0){throw 'Native usage tests failed'}
 Copy-Item -LiteralPath "$repo\host\release\CodexToolsHost.exe" -Destination $out -Force
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$out\OledUsageTests.exe" "/r:$out\CodexToolsHost.exe" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "$PSScriptRoot\Runner.cs"
+[string[]]$fixtures = @('host\src\Tests\FakeSources.cs', 'host\src\Tests\MockDeviceLink.cs') | ForEach-Object { Join-Path $repo $_ }
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$out\OledUsageTests.exe" "/r:$out\CodexToolsHost.exe" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "$PSScriptRoot\Runner.cs" $fixtures
 if($LASTEXITCODE -ne 0){throw 'Usage integration tests compile failed'}
 & "$out\OledUsageTests.exe" $out "$out\native.exe"
 if($LASTEXITCODE -ne 0){throw 'Usage integration tests failed'}

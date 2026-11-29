@@ -28,6 +28,8 @@ namespace CodexToolsHost.Core
         private readonly PcMonitorService _pcMonitor;
         private readonly IChatGptRestartService _chatGptRestart;
         private readonly MijiaService _mijia;
+        private readonly Func<bool> _readAntigravityActivity;
+        private volatile bool _antigravityRunning;
         private Timer _pushTimer;
         private volatile bool _dirty = true;
         private volatile bool _started;
@@ -72,7 +74,11 @@ namespace CodexToolsHost.Core
                        config.OpenCodeGoRefreshSeconds))
         {
             UsesPaper = useR02;
-            if (useR02) Paper = new PaperClient(_link, () => CanSyncPaper);
+            if (useR02)
+            {
+                Paper = new PaperClient(_link, () => CanSyncPaper);
+                _readAntigravityActivity = AntigravityActivity.IsRunning;
+            }
         }
 
         internal BridgeService(AppConfig config, IDeviceLink link,
@@ -316,6 +322,7 @@ namespace CodexToolsHost.Core
         {
             _firmwareMajor = _firmwareMinor = 0;
             _paperIdentity = null;
+            _antigravityRunning = false;
             RaiseStatus(BuildSummaryText());
             var balloon = Balloon;
             if (balloon != null) balloon("设备已断开，正在自动重连…");
@@ -326,6 +333,15 @@ namespace CodexToolsHost.Core
         private void PushTick()
         {
             if (!_link.IsConnected) return;
+            if (_readAntigravityActivity != null && _paperIdentity != null)
+            {
+                bool running = _readAntigravityActivity();
+                if (running != _antigravityRunning)
+                {
+                    _antigravityRunning = running;
+                    _dirty = true;
+                }
+            }
             long now = Environment.TickCount;
             if (!_dirty && now - _lastPushMs < 2000) return; /* 2s 心跳，防设备误判离线 */
             _dirty = false;
@@ -356,13 +372,22 @@ namespace CodexToolsHost.Core
             SendStatus();
         }
 
+        private static int GetPaperState(int codexState, bool antigravityRunning)
+        {
+            if (antigravityRunning && codexState != CodexStatusProvider.CodexStateWaiting)
+                return CodexStatusProvider.CodexStateRunning;
+            return codexState;
+        }
+
         private void SendStatus()
         {
             if (!_link.IsConnected) return;
             if (UsesPaper && _paperIdentity == null) return;
             QuotaSnapshot quota = _codex.Quota ?? QuotaSnapshot.EmptyStale();
             var payload = new List<byte>();
-            payload.Add((byte)Math.Max(0, Math.Min(5, _status == null ? _codex.State : _status.State)));
+            int state = _status == null ? _codex.State : _status.State;
+            if (UsesPaper) state = GetPaperState(state, _antigravityRunning);
+            payload.Add((byte)Math.Max(0, Math.Min(5, state)));
             payload.Add(_deepseek.Unlimited ? (byte)0x01 : (byte)0); /* flags bit0: API 无限额度 */
             payload.Add((byte)(quota.PrimaryRemainingPercent.HasValue ? Math.Max(0, Math.Min(100, quota.PrimaryRemainingPercent.Value)) : 255));
             payload.Add((byte)(quota.SecondaryRemainingPercent.HasValue ? Math.Max(0, Math.Min(100, quota.SecondaryRemainingPercent.Value)) : 255));

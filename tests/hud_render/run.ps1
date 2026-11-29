@@ -7,7 +7,8 @@ $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
 if($Baseline){
     $output=Join-Path $repo 'artifacts\hud-before'
-    & $csc /nologo /target:exe "/out:$output\baseline.exe" $refs "/r:$output\CodexToolsHost.exe" (Join-Path $PSScriptRoot 'Baseline.cs')
+    [string[]]$fixtures = @('host\src\Tests\FakeSources.cs', 'host\src\Tests\MockDeviceLink.cs') | ForEach-Object { Join-Path $repo $_ }
+    & $csc /nologo /target:exe "/out:$output\baseline.exe" $refs "/r:$output\CodexToolsHost.exe" (Join-Path $PSScriptRoot 'Baseline.cs') $fixtures
     if($LASTEXITCODE -ne 0){throw 'Baseline compile failed'}
     & "$output\baseline.exe" $output
     exit $LASTEXITCODE
@@ -15,7 +16,7 @@ if($Baseline){
 $src=Join-Path $repo 'host\src'
 if($Lifecycle){
     $sources=@('Actions','Core','Model','Monitor','Mijia','Paper','Protocol','Quota','Usage','Updates') | ForEach-Object {Get-ChildItem -LiteralPath (Join-Path $src $_) -Filter '*.cs' -Recurse | ForEach-Object FullName}
-    $sources+=@('UI\QuotaHudForm.cs','UI\HudDesktopLayer.cs','UI\QuotaHudActivity.cs','UI\QuotaHudRenderer.cs','UI\QuotaHudActivityRenderer.cs','UI\OledPixelRenderer.cs','UI\PaperHudRenderer.cs','UI\QuotaHudPresentation.cs','Tests\FakeSources.cs') | ForEach-Object {Join-Path $src $_}
+    $sources+=@('UI\QuotaHudForm.cs','UI\HudDesktopLayer.cs','UI\QuotaHudActivity.cs','UI\QuotaHudRenderer.cs','UI\QuotaHudActivityRenderer.cs','UI\OledPixelRenderer.cs','UI\PaperHudRenderer.cs','UI\QuotaHudPresentation.cs','Tests\FakeSources.cs','Tests\MockDeviceLink.cs') | ForEach-Object {Join-Path $src $_}
     if(Test-Path -LiteralPath "$src\UI\LayeredWindowSurface.cs"){$sources+="$src\UI\LayeredWindowSurface.cs"}
     $sources+=Join-Path $PSScriptRoot 'Lifecycle.cs'
     $refs+='/r:System.Management.dll','/r:System.Web.Extensions.dll'

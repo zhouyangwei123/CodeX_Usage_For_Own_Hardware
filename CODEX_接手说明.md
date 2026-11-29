@@ -51,7 +51,7 @@
 ./tests/hud_activation/run.ps1
 ```
 
-GUI EXE 自检需使用 `Start-Process -Wait -PassThru -WindowStyle Hidden` 并检查退出码及 JSON：
+手动自检入口仅在开发构建中提供。运行 `.\host\build.ps1 -DevelopmentChecks` 生成 `host\build\development\CodexToolsHost.exe`。GUI EXE 自检需使用 `Start-Process -Wait -PassThru -WindowStyle Hidden` 并检查退出码及 JSON：
 
 - `--selfcheck-output <json>`：已有功能自检。
 - `--mock-test-output <json>`：模拟设备闭环。

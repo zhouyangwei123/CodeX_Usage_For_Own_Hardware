@@ -43,12 +43,12 @@ namespace CodexToolsHost.Protocol
             FirmwareMinor = 1;
             EmitInfoOnConnect = true;
             LastOledPage = -1;
-            ConfiguredPort = SerialPortSelection.Auto;
+            ConfiguredPort = "auto";
         }
 
         public void ConfigurePort(string portName)
         {
-            ConfiguredPort = SerialPortSelection.Normalize(portName);
+            ConfiguredPort = portName;
         }
 
         public void Start()

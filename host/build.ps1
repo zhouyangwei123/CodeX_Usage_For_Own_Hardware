@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$DevelopmentChecks)
+$ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $IconPath = Join-Path $Root 'assets\CodexToolsHost.ico'
@@ -15,9 +16,20 @@ if (-not (Test-Path -LiteralPath $Csc)) {
 
 $BuildDirectory = Join-Path $Root 'build'
 $ReleaseDirectory = Join-Path $Root 'release'
+if ($DevelopmentChecks) {
+    $BuildDirectory = Join-Path $BuildDirectory 'development'
+}
 New-Item -ItemType Directory -Force -Path $BuildDirectory | Out-Null
-New-Item -ItemType Directory -Force -Path $ReleaseDirectory | Out-Null
-$Sources = @(Get-ChildItem "$Root\src" -Recurse -Filter *.cs | ForEach-Object FullName)
+$SourceDirectory = Join-Path $Root 'src'
+$TestDirectory = (Join-Path $SourceDirectory 'Tests') + '\'
+$Sources = @(Get-ChildItem -LiteralPath $SourceDirectory -Recurse -Filter *.cs -File |
+    Where-Object {
+        $DevelopmentChecks -or -not $_.FullName.StartsWith($TestDirectory, [StringComparison]::OrdinalIgnoreCase)
+    } | ForEach-Object FullName)
+$BuildOptions = @()
+if ($DevelopmentChecks) {
+    $BuildOptions += '/define:HOST_DEVELOPMENT_CHECKS'
+}
 $References = @(
     '/r:System.dll',
     '/r:System.Core.dll',
@@ -56,11 +68,17 @@ if (Test-Path -LiteralPath $NoticePath -PathType Leaf) {
 $BuildExe = Join-Path $BuildDirectory 'CodexToolsHost.exe'
 & $Csc /nologo /target:winexe /platform:anycpu /optimize+ /out:$BuildExe `
     "/win32icon:$IconPath" `
-    $References $Resources $Sources
+    $BuildOptions $References $Resources $Sources
 if ($LASTEXITCODE -ne 0) {
     throw '上位机编译失败。'
 }
 
+if ($DevelopmentChecks) {
+    Write-Host "开发自检版本: $BuildExe"
+    return
+}
+
+New-Item -ItemType Directory -Force -Path $ReleaseDirectory | Out-Null
 $ResolvedRoot = [IO.Path]::GetFullPath($Root).TrimEnd('\')
 $ResolvedRelease = [IO.Path]::GetFullPath($ReleaseDirectory).TrimEnd('\')
 if (-not $ResolvedRelease.StartsWith($ResolvedRoot + '\',
