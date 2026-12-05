@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +15,8 @@ namespace CodexToolsHost.Paper
         private readonly string _eodPath;
         private PaperNoteCache _endOfDay;
         private Task<bool> _autoEndOfDay;
+        private R02DeviceInfo _autoEndOfDayIdentity, _checkedStartupIdentity;
+        private DateTime _checkedStartupHour;
 
         public Task SyncStartupAsync(string text)
         {
@@ -62,22 +63,22 @@ namespace CodexToolsHost.Paper
             {
                 var now = at ?? DateTimeOffset.Now;
                 var identity = _bridge.PaperIdentity;
-                if (_eodPath == null || !IsCurrent(identity) || !IsStartupReady || !AutoEndOfDayDue(sessionEvent, now))
+                if (_eodPath == null || !IsCurrent(identity) || !IsStartupReady || !AutoEndOfDayDue(identity, sessionEvent, now))
                     return Task.FromResult(false);
-                if (_autoEndOfDay == null || _autoEndOfDay.IsCompleted)
-                    _autoEndOfDay = Task.Run(() => WriteEndOfDay(identity, false, sessionEvent, at, null));
+                if (_autoEndOfDay == null || _autoEndOfDay.IsCompleted || _autoEndOfDayIdentity != identity)
+                {
+                    _autoEndOfDayIdentity = identity;
+                    _autoEndOfDay = Task.Run(() => WriteEndOfDay(identity, false, sessionEvent, now, null));
+                }
                 return _autoEndOfDay;
             }
         }
 
-        private bool AutoEndOfDayDue(bool sessionEvent, DateTimeOffset now)
+        private bool AutoEndOfDayDue(R02DeviceInfo identity, bool sessionEvent, DateTimeOffset now)
         {
-            string day = DateKey(now);
-            if (_config.PaperLastEodDate == day) return false;
-            if (_config.PaperPendingEodDate == day) return true;
             return _config.PaperEodEnabled && (sessionEvent
                 ? _config.PaperEodOnLockOrShutdown
-                : now.LocalDateTime.TimeOfDay >= AppConfig.PaperEodTime(_config.PaperEodTriggerTime));
+                : _checkedStartupIdentity != identity || _checkedStartupHour != LocalHour(now));
         }
 
         private bool WriteEndOfDay(R02DeviceInfo identity, bool manual, bool sessionEvent, DateTimeOffset? at, string signoff)
@@ -91,43 +92,49 @@ namespace CodexToolsHost.Paper
                 }
                 var report = Usage;
                 var now = at ?? DateTimeOffset.Now;
-                string day = DateKey(now);
-                if (!manual)
-                {
-                    if (!AutoEndOfDayDue(sessionEvent, now)) return false;
-                    if (_config.PaperPendingEodDate == day)
-                    {
-                        QueryStartup();
-                        lock (_gate) if (!MatchesStartup(_endOfDay, Startup)) return false;
-                        _config.SavePaperEodDate(day, false);
-                        return true;
-                    }
-                }
+                lock (_gate)
+                    if (!manual && !AutoEndOfDayDue(identity, sessionEvent, now)) return false;
 
                 var summary = PaperRender.SummarizeDay(report, CodexQuota, AntigravityQuota, now, signoff ?? _config.PaperEodSignoff);
-                if (summary.TodayTotalTokens <= 0) return false;
-                byte[] pixels = PaperRender.EndOfDayStartup(summary, AppConfig.NormalizePaperEodStyle(_config.PaperEodStyle));
-                var cache = new PaperNoteCache(summary.SignoffText, new PaperFrame(pixels, PaperClient.Crc32(pixels)));
-                if (!MatchesStartup(cache, Startup))
-                    _bridge.Paper.SendStartup(pixels, cache.Text, delegate
+                // A fresh, complete scan can establish a genuine zero after midnight.
+                if (summary.TodayTotalTokens == 0 && (!report.ActivitySourceAvailable || report.IsImported ||
+                    report.PeriodKind != "daily" || !report.IsScanComplete || report.ScanFailed ||
+                    report.UpdatedAt.LocalDateTime.Date != now.LocalDateTime.Date)) return false;
+
+                var frame = new PaperFrame(PaperRender.EndOfDayStartup(summary, AppConfig.NormalizePaperEodStyle(_config.PaperEodStyle)));
+                var startup = _bridge.Paper.ReadStartup();
+                EnsureStartupReady(identity);
+                bool changed = frame.Crc != startup.ImageCrc;
+                if (changed)
+                {
+                    var cache = new PaperNoteCache(summary.SignoffText, frame);
+                    _bridge.Paper.SendStartup(frame.Pixels, cache.Text, delegate
                     {
                         EnsureStartupReady(identity);
-                        // Persist the candidate before END. On timeout or disconnect, the next
-                        // attempt can confirm a matching board CRC without erasing Flash again.
-                        cache.Save(_eodPath);
-                        lock (_gate) _endOfDay = cache;
-                        _config.SavePaperEodDate(day, true);
+                        // Keep the bitmap available for Follow even if the END acknowledgement is lost.
+                        CacheStatisticsStartup(cache);
                         EnsureStartupReady(identity);
                     });
+                }
                 else
                 {
-                    cache.Save(_eodPath);
-                    lock (_gate) _endOfDay = cache;
+                    bool cached;
+                    lock (_gate) cached = MatchesStartup(_endOfDay, startup);
+                    if (!cached) CacheStatisticsStartup(new PaperNoteCache(startup.Text, frame));
                 }
-                _config.SavePaperEodDate(day, false);
-                QueryStartup();
-                return true;
+                lock (_gate)
+                {
+                    _checkedStartupIdentity = identity;
+                    _checkedStartupHour = LocalHour(now);
+                }
+                return changed || manual;
             }
+        }
+
+        private void CacheStatisticsStartup(PaperNoteCache cache)
+        {
+            cache.Save(_eodPath);
+            lock (_gate) _endOfDay = cache;
         }
 
         private void EnsureStartupReady(R02DeviceInfo identity)
@@ -136,9 +143,10 @@ namespace CodexToolsHost.Paper
                 throw new IOException("墨水屏已断开，请重新连接后再同步启动页。");
         }
 
-        private static string DateKey(DateTimeOffset now)
+        private static DateTime LocalHour(DateTimeOffset now)
         {
-            return now.LocalDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            DateTime local = now.LocalDateTime;
+            return local.Date.AddHours(local.Hour);
         }
     }
 }

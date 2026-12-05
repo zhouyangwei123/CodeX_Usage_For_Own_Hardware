@@ -5,7 +5,7 @@ namespace CodexToolsHost.Paper
 {
     public sealed class EndOfDaySummary
     {
-        public const string DefaultSignoff = "今日收工 · 明日继续";
+        public const string DefaultSignoff = "Let us go then U n I";
         private readonly long[] _hourlyTokens;
 
         public EndOfDaySummary(DateTimeOffset date, long todayInputTokens, long todayOutputTokens,

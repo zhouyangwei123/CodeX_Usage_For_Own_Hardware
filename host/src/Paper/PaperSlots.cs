@@ -41,14 +41,14 @@ namespace CodexToolsHost.Paper
         }
 
         internal static byte[] Render(PaperSlotContent content, QuotaSnapshot codex, AntigravityQuota antigravity,
-            UsageReport usage, string note, DateTimeOffset now, bool showReset, string signoff)
+            UsageReport usage, string note, DateTimeOffset now, bool showReset, string signoff, string qrPhone)
         {
             switch (content)
             {
                 case PaperSlotContent.QuotaDual: return PaperRender.QuotaDual(codex, antigravity, now, showReset, usage);
                 case PaperSlotContent.Heatmap70d: return PaperRender.Heatmap(usage, now);
                 case PaperSlotContent.Heatmap24h: return PaperRender.Heatmap(usage, now, "24h");
-                case PaperSlotContent.WeChatQr: return PaperRender.WeChatQr();
+                case PaperSlotContent.WeChatQr: return PaperRender.WeChatQr(qrPhone, now);
                 case PaperSlotContent.EndOfDayReceipt:
                     return PaperRender.EndOfDayStartup(PaperRender.SummarizeDay(usage, codex, antigravity, now, signoff), "receipt");
                 case PaperSlotContent.Note: return PaperRender.Note(note, now, false);

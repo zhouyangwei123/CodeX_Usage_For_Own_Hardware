@@ -49,6 +49,7 @@ namespace CodexToolsHost.Paper
         private byte _wantedType;
         private byte[] _ack;
         private int _connection;
+        private int _startupRevision;
         private bool _disposed;
         private PaperStatus _status;
         private PaperStartupState _startup;
@@ -72,6 +73,35 @@ namespace CodexToolsHost.Paper
         public bool QueryStartup()
         {
             return _ready() && _link.Send(FrameCodec.MsgPaperStartupQuery, null);
+        }
+
+        internal PaperStartupState ReadStartup()
+        {
+            const int timeoutMs = 1500;
+            lock (_transfer)
+            {
+                int connection, revision;
+                lock (_response)
+                {
+                    connection = _connection;
+                    revision = _startupRevision;
+                    CheckConnection(connection);
+                }
+                if (!QueryStartup()) throw new IOException("无法读取设备启动页状态。");
+                var wait = Stopwatch.StartNew();
+                lock (_response)
+                {
+                    while (_startupRevision == revision)
+                    {
+                        CheckConnection(connection);
+                        int remaining = timeoutMs - (int)wait.ElapsedMilliseconds;
+                        if (remaining <= 0) throw new IOException("读取设备启动页状态超时。");
+                        ThreadMonitor.Wait(_response, remaining);
+                    }
+                    CheckConnection(connection);
+                    return _startup;
+                }
+            }
         }
 
         public uint SendPage(byte page, byte[] bitmap, bool show)
@@ -193,6 +223,8 @@ namespace CodexToolsHost.Paper
                             StartupEncoding.GetString(data, 4, data.Length - 4);
                         uint crc = BitConverter.ToUInt32(data, 0);
                         UpdateStartup(value, crc);
+                        ++_startupRevision;
+                        ThreadMonitor.PulseAll(_response);
                     }
                     catch (DecoderFallbackException) { }
                 }

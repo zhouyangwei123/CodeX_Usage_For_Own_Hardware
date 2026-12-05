@@ -368,6 +368,7 @@ namespace CodexToolsHost.UI
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
+            if (e.Reason != SessionEndReasons.SystemShutdown) return;
             // Windows may terminate the process as soon as the session-ending handler returns.
             // Give an eligible transfer a bounded opportunity to finish and persist its result.
             try { _paper.TryEndOfDayAsync(true).Wait(TimeSpan.FromSeconds(4)); }

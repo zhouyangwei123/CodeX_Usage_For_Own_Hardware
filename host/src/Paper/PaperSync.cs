@@ -30,6 +30,9 @@ namespace CodexToolsHost.Paper
         private R02DeviceInfo _confirmedIdentity;
         private Task _refresh;
         private R02DeviceInfo _refreshIdentity;
+        private Task _hourlyReceipts;
+        private R02DeviceInfo _checkedReceiptIdentity;
+        private DateTime _checkedReceiptHour;
         private R02DeviceInfo _awaitingFirstQuota;
         private R02DeviceInfo _sendingFirstQuota;
         private int _startupRetriesLeft;
@@ -58,7 +61,7 @@ namespace CodexToolsHost.Paper
             {
                 _eodPath = Path.Combine(Path.GetDirectoryName(config.ConfigPath), "paper-eod.bin");
                 _endOfDay = PaperNoteCache.Read(_eodPath);
-                _eodTimer = new Timer(_ => Observe(TryEndOfDayAsync(false)), null,
+                _eodTimer = new Timer(_ => CheckHourlyPages(), null,
                     EodCheckPeriodMs, EodCheckPeriodMs);
             }
             _timer = new Timer(_ => Observe(RefreshStatistics()), null, Timeout.Infinite, Timeout.Infinite);
@@ -158,7 +161,8 @@ namespace CodexToolsHost.Paper
         private byte[] RenderSlot(PaperSlotContent content, QuotaSnapshot quota, string note, DateTimeOffset now)
         {
             return PaperSlots.Render(content, quota, AntigravityQuota, Usage, note, now,
-                _config == null || _config.PaperShowQuotaReset, _config == null ? null : _config.PaperEodSignoff);
+                _config == null || _config.PaperShowQuotaReset, _config == null ? null : _config.PaperEodSignoff,
+                _config == null ? null : _config.PaperQrPhone);
         }
 
         public async Task RefreshAsync()
@@ -226,6 +230,30 @@ namespace CodexToolsHost.Paper
             foreach (byte slot in slots)
                 if (!SendSlot(identity, slot)) return false;
             return true;
+        }
+
+        private void CheckHourlyPages()
+        {
+            Observe(TryEndOfDayAsync(false));
+            lock (_gate)
+            {
+                var identity = CurrentIdentity();
+                DateTime hour = LocalHour(DateTimeOffset.Now);
+                if (identity == null || _hourlyReceipts != null && !_hourlyReceipts.IsCompleted ||
+                    _checkedReceiptIdentity == identity && _checkedReceiptHour == hour) return;
+                byte[] slots = SlotNumbers.Where(slot => PaperSlots.Resolve(_config, slot) == PaperSlotContent.EndOfDayReceipt).ToArray();
+                if (slots.Length == 0) return;
+                _hourlyReceipts = Task.Run(delegate
+                {
+                    if (!SendSlots(identity, slots)) return;
+                    lock (_gate)
+                    {
+                        _checkedReceiptIdentity = identity;
+                        _checkedReceiptHour = hour;
+                    }
+                });
+                Observe(_hourlyReceipts);
+            }
         }
 
         private bool SendSlot(R02DeviceInfo identity, byte slot)
@@ -336,6 +364,14 @@ namespace CodexToolsHost.Paper
         {
             var identity = _bridge.PaperIdentity;
             if (IsCurrent(identity)) Observe(Task.Run(() => SendSlot(identity, slot)));
+        }
+
+        internal void QueueQrUpdate()
+        {
+            var identity = CurrentIdentity();
+            if (identity != null)
+                Observe(Task.Run(() => SendSlots(identity, SlotNumbers.Where(slot =>
+                    PaperSlots.Resolve(_config, slot) == PaperSlotContent.WeChatQr))));
         }
 
         private bool IsCurrent(R02DeviceInfo identity)

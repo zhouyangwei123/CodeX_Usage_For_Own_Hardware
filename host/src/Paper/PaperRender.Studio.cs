@@ -16,7 +16,25 @@ namespace CodexToolsHost.Paper
 
         public static byte[] WeChatQr()
         {
-            return (byte[])WeChatQrFrame.Value.Clone();
+            return WeChatQr("", DateTimeOffset.Now);
+        }
+
+        public static byte[] WeChatQr(string phone, DateTimeOffset now)
+        {
+            var page = new Canvas();
+            Array.Copy(WeChatQrFrame.Value, page.Bytes, ByteCount);
+            phone = AppConfig.FilterPaperQrPhone(phone).Trim();
+            const int footerY = 180;
+            if (phone.Length == 0)
+                CenterMediumText(Time(now, "yyyy/MM/dd"), 100, footerY, page.Dot);
+            else
+            {
+                // Phone glyphs advance at most 7 px. Even 20 digits leave at least
+                // 8 px between the phone and the right-aligned date.
+                PaperPixelFont.DrawMedium(phone, 10, footerY, page.Dot);
+                RightMediumText(page, Time(now, "MM/dd"), 190, footerY);
+            }
+            return page.Bytes;
         }
 
         private static byte[] LoadWeChatQr()
@@ -46,7 +64,7 @@ namespace CodexToolsHost.Paper
             codex = codex ?? QuotaSnapshot.EmptyStale();
             var page = new Canvas();
             page.Text("AI 额度", StudioLeft, 2);
-            RightPixelText(page, Time(now, "MM/dd"), StudioRight, 6);
+            RightMediumText(page, Time(now, "MM/dd"), StudioRight, 4);
             StudioRule(page, 21);
             StudioRule(page, 22);
 
@@ -71,16 +89,18 @@ namespace CodexToolsHost.Paper
             bool hasActivitySource = usage != null && !usage.IsImported && usage.ActivitySourceAvailable;
             bool hasRate = hasActivitySource && !usage.ScanFailed && usage.FilesPending == 0 &&
                 now - usage.UpdatedAt <= TimeSpan.FromSeconds(UsageActivity.StaleAfterSeconds);
-            string day = "DAY " + (today > 0 || hasRate ? CompactUsage(today, 2) : "--");
-            string rate = "RATE --";
+            string day = today > 0 || hasRate ? CompactUsage(today, 2) : "--";
+            string rate = "--";
             if (hasRate)
             {
                 DateTimeOffset end;
                 decimal perMinute = ClosedBuckets(usage, now, out end).Sum(tokens => (decimal)tokens) / 60m;
-                rate = "RATE " + CompactUsage(perMinute, 1) + "/M";
+                rate = CompactUsage(perMinute, 1) + "/M";
             }
-            PaperPixelFont.Draw(day, StudioLeft, 84, 1, page.Dot);
-            RightPixelText(page, rate, StudioRight, 84);
+            page.Text("今", StudioLeft, 80);
+            PaperPixelFont.DrawMedium(day, StudioLeft + 18, 82, page.Dot);
+            int rateLeft = RightMediumText(page, rate, StudioRight, 82);
+            page.Text("速", rateLeft - 18, 80);
         }
 
         private static string CompactUsage(decimal value, int decimalPlaces)
@@ -144,25 +164,25 @@ namespace CodexToolsHost.Paper
         private static void DrawQuotaWarning(Canvas page, QuotaWindow weekly, int top)
         {
             string text = "7D " + weekly.Text;
-            int badgeRight = StudioRight - PaperPixelFont.Measure(text, 1) - 8;
-            Capsule(page, "LOW", badgeRight - 25, top + 1, 25, 15);
-            RightPixelText(page, text, StudioRight, top + 4);
+            int badgeRight = RightMediumText(page, text, StudioRight, top + 2) - 8;
+            Capsule(page, "LOW", badgeRight - 30, top, 30, 17);
         }
 
         private static void DrawQuotaRow(Canvas page, QuotaWindow window, int y, bool shortWindow, bool showReset)
         {
-            PaperPixelFont.Draw(shortWindow ? "5H" : "7D", StudioLeft, y + 1, 1, page.Dot);
-            int barWidth = showReset ? 74 : 114;
-            Frame(page, 30, y, barWidth, 13);
+            PaperPixelFont.DrawMedium(shortWindow ? "5H" : "7D", StudioLeft, y, page.Dot);
+            const int barLeft = 28;
+            int barWidth = showReset ? 54 : 104;
+            Frame(page, barLeft, y, barWidth, PaperPixelFont.MediumHeight);
             int fill = RoundToInt((barWidth - 4) * window.Remaining.GetValueOrDefault() / 100);
             for (int row = 0; row < 9; row++)
                 for (int col = 0; col < fill; col++)
-                    if (!shortWindow || ((row + col) & 3) != 0) page.Dot(32 + col, y + 2 + row);
-            RightPixelText(page, window.Text, showReset ? 139 : StudioRight, y + 1);
+                    if (!shortWindow || ((row + col) & 3) != 0) page.Dot(barLeft + 2 + col, y + 2 + row);
+            RightMediumText(page, window.Text, showReset ? 124 : StudioRight, y);
             if (!showReset) return;
-            PaperPixelIcons.Reset(150, y + 2, page.Dot);
-            RightPixelText(page, window.Reset.HasValue ? Time(window.Reset.Value, shortWindow ? "HH:mm" : "MM/dd") : "--",
-                StudioRight, y + 1);
+            PaperPixelIcons.Reset(129, y + 3, page.Dot);
+            RightMediumText(page, window.Reset.HasValue ? Time(window.Reset.Value, shortWindow ? "HH:mm" : "MM/dd") : "--",
+                StudioRight, y);
         }
 
         public static byte[] Heatmap(UsageReport report, DateTimeOffset now, string mode = "70d")
@@ -367,11 +387,22 @@ namespace CodexToolsHost.Paper
             PaperPixelFont.Draw(text, right - PaperPixelFont.Measure(text, scale), y, scale, page.Dot);
         }
 
+        private static int RightMediumText(Canvas page, string text, int right, int y)
+        {
+            int left = right - PaperPixelFont.MeasureMedium(text);
+            PaperPixelFont.DrawMedium(text, left, y, page.Dot);
+            return left;
+        }
+
+        private static void CenterMediumText(string text, int center, int y, Action<int, int> dot)
+        {
+            PaperPixelFont.DrawMedium(text, center - PaperPixelFont.MeasureMedium(text) / 2, y, dot);
+        }
+
         private static void Capsule(Canvas page, string label, int x, int y, int width, int height)
         {
             FillCapsule(page, x, y, width, height);
-            PaperPixelFont.Draw(label, x + (width - PaperPixelFont.Measure(label, 1)) / 2,
-                y + (height - PaperPixelFont.Height) / 2, 1, page.WhiteDot);
+            CenterMediumText(label, x + width / 2, y + (height - PaperPixelFont.MediumHeight) / 2, page.WhiteDot);
         }
 
         private static void FillCapsule(Canvas page, int x, int y, int width, int height)

@@ -240,15 +240,25 @@ internal static class PaperUiTest
             throw new Exception("Retired push or import controls are still in the paper settings");
         var slot = form.Controls.Find("paperSlot2", true).OfType<ComboBox>().Single();
         var preview = form.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
+        var phone = form.Controls.Find("paperQrPhone", true).OfType<TextBox>().Single();
+        if (phone.Visible || phone.MaxLength != 20 || phone.AccessibleName != "二维码手机号")
+            throw new Exception("The phone input belongs only to a WeChat QR slot and limits its length");
         slot.SelectedItem = "微信二维码";
-        if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "wechat_qr")
-            throw new Exception("The QR assignment must persist and open its slot preview");
+        if (pages.SelectedIndex != 2 || !phone.Visible || AppConfig.LoadR02(profile).PaperSlot2 != "wechat_qr")
+            throw new Exception("The QR assignment must persist and show its preview and phone input");
+        phone.Text = "138-0000a-0000";
+        const string sanitized = "138-0000-0000";
+        if (phone.Text != sanitized || AppConfig.LoadR02(profile).PaperQrPhone != sanitized)
+            throw new Exception("The edited phone is filtered and saved immediately");
+        using (var expected = PaperRender.Preview(PaperRender.WeChatQr(sanitized, DateTimeOffset.Now)))
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
+        phone.Clear();
         using (var expected = PaperRender.Preview(PaperRender.WeChatQr()))
             CheckPreviewPixels((Bitmap)preview.Image, expected);
 
         slot.SelectedItem = "今日统计小票";
         var saved = AppConfig.LoadR02(profile);
-        if (pages.SelectedIndex != 2 || saved.PaperSlot2 != "eod_receipt" || saved.PaperEodStyle != "daily")
+        if (pages.SelectedIndex != 2 || phone.Visible || saved.PaperSlot2 != "eod_receipt" || saved.PaperEodStyle != "daily")
             throw new Exception("The receipt slot must persist independently of the startup style");
         var now = DateTimeOffset.Now;
         var summarize = typeof(PaperRender).GetMethod("SummarizeDay", BindingFlags.Static | BindingFlags.NonPublic);
@@ -258,7 +268,7 @@ internal static class PaperUiTest
             CheckPreviewPixels((Bitmap)preview.Image, expected);
         slot.SelectedItem = "手动便签";
         pages.SelectedIndex = 0;
-        Console.WriteLine("PASS compact settings preview the exact embedded QR and daily receipt and omit retired controls");
+        Console.WriteLine("PASS QR editor filters and persists input, redraws the 200 px preview, and appears only on QR slots");
     }
 
     private static void CheckPreviewPixels(Bitmap actual, Bitmap expected)
@@ -295,27 +305,27 @@ internal static class PaperUiTest
         pages.SelectedIndex = 4;
         var enabled = form.Controls.Find("paperEodEnabled", true).OfType<CheckBox>().Single();
         var onLock = form.Controls.Find("paperEodOnLockOrShutdown", true).OfType<CheckBox>().Single();
-        var time = form.Controls.Find("paperEodTriggerTime", true).OfType<DateTimePicker>().Single();
         var style = form.Controls.Find("paperEodStyle", true).OfType<ComboBox>().Single();
         var signoff = form.Controls.Find("paperEodSignoff", true).OfType<TextBox>().Single();
         var settle = form.Controls.Find("paperEodSettle", true).OfType<Button>().Single();
-        if (!enabled.Visible || !enabled.Checked || !onLock.Checked || time.Value.TimeOfDay != new TimeSpan(18, 30, 0) ||
-            style.SelectedIndex != 0 || signoff.Text != EndOfDaySummary.DefaultSignoff || !settle.Visible || settle.Enabled)
-            throw new Exception("The end-of-day options and offline action must reflect the loaded profile");
+        if (!enabled.Visible || !enabled.Checked || !onLock.Checked || style.SelectedIndex != 0 ||
+            signoff.Text != EndOfDaySummary.DefaultSignoff || !settle.Visible || settle.Enabled ||
+            (string)pages.SelectedItem != "启动页 · 统计页" || enabled.Text != "每小时自动更新" || onLock.Text != "锁屏或关机时同步" ||
+            settle.Text != "立即同步统计启动页" || form.Controls.Find("paperEodTriggerTime", true).Length != 0)
+            throw new Exception("Statistics options must show the hourly schedule, current labels and the offline action");
         var receipt = preview.Image;
         style.SelectedIndex = 1;
         if (ReferenceEquals(preview.Image, receipt) || preview.Image.Size != new Size(200, 200))
             throw new Exception("Style changes must update the native-resolution startup preview");
         enabled.Checked = onLock.Checked = false;
-        time.Value = DateTime.Today.AddHours(17).AddMinutes(45);
         signoff.Text = "明日继续";
         var validPreview = preview.Image;
         signoff.Text = "\U0001f642";
         var saved = AppConfig.LoadR02(profile);
         if (saved.PaperEodEnabled || saved.PaperEodOnLockOrShutdown || saved.PaperEodStyle != "daily" ||
-            saved.PaperEodTriggerTime != "17:45" || saved.PaperEodSignoff != "明日继续" || !ReferenceEquals(preview.Image, validPreview) ||
+            saved.PaperEodSignoff != "明日继续" || !ReferenceEquals(preview.Image, validPreview) ||
             !form.Controls.Find("paperResult", true).OfType<Label>().Single().Text.Contains("不支持"))
-            throw new Exception("End-of-day editors must persist valid values and retain the last valid preview on a bad signoff");
+            throw new Exception("Statistics editors must persist valid values and retain the last valid preview on a bad signoff");
         signoff.Text = "明日继续";
         form.Size = form.MinimumSize;
         CheckVisibleActions(form, output, "paper-end-of-day");
@@ -326,7 +336,7 @@ internal static class PaperUiTest
             image.Save(Path.Combine(output, "winforms-end-of-day.png"), ImageFormat.Png);
         }
         pages.SelectedIndex = 0;
-        Console.WriteLine("PASS slot reassignment, live startup styles, EOD preference persistence, and interactive signoff validation");
+        Console.WriteLine("PASS slot reassignment, startup styles, hourly preferences, and interactive footer validation");
     }
 
     private static void CheckPaperQuotaFooter(byte[] pixels, string output)
@@ -590,7 +600,7 @@ internal static class PaperUiTest
                 settings.StartPosition = FormStartPosition.Manual;
                 settings.Location = new Point(-24000, -24000);
                 var openEditor = typeof(SettingsForm).GetMethod("ShowPaperStartupOrReceiptEditor", Instance);
-                if (openEditor == null) throw new Exception("Settings cannot open directly into the settlement view");
+                if (openEditor == null) throw new Exception("Settings cannot open directly into the statistics view");
                 Action onEdit = delegate
                 {
                     ++editCount;
@@ -607,16 +617,16 @@ internal static class PaperUiTest
                     var settle = settings.Controls.Find("paperEodSettle", true).OfType<Button>().Single();
                     var preview = settings.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
                     if (editCount != 1 || tabs.SelectedTab.Text != "墨水屏" ||
-                        (string)page.SelectedItem != "启动页 · 下班结算" || !settle.Visible ||
+                        (string)page.SelectedItem != "启动页 · 统计页" || !settle.Visible ||
                         preview.Image == null || preview.Image.Size != new Size(200, 200))
-                        throw new Exception("Double-click must select the settlement preview and show its controls");
+                        throw new Exception("Double-click must select the statistics preview and show its controls");
                     DoubleClickCaption(hud, hud.ClientSize.Width + 10);
-                    if (editCount != 1) throw new Exception("Double-clicking the quota strip opened settlement");
+                    if (editCount != 1) throw new Exception("Double-clicking the quota strip opened statistics settings");
 
                     config.QuotaHudStyle = "pixel";
                     RenderNativeHud(hud, null, output, new Size(252, 152), true);
                     DoubleClickCaption(hud);
-                    if (editCount != 1) throw new Exception("Double-clicking the pixel HUD opened settlement");
+                    if (editCount != 1) throw new Exception("Double-clicking the pixel HUD opened statistics settings");
 
                     tabs.SelectedIndex = 0;
                     page.SelectedIndex = 0;
@@ -625,15 +635,15 @@ internal static class PaperUiTest
                     RenderNativeHud(hud, null, output, new Size(204, 246), true);
                     DoubleClickCaption(hud);
                     if (editCount != 2 || tabs.SelectedTab.Text != "墨水屏" ||
-                        (string)page.SelectedItem != "启动页 · 下班结算" || !settle.Visible)
-                        throw new Exception("Double-click must open settlement even when following an offline board");
+                        (string)page.SelectedItem != "启动页 · 统计页" || !settle.Visible)
+                        throw new Exception("Double-click must open statistics even when following an offline board");
                 }
                 finally
                 {
                     edit.GetRemoveMethod(true).Invoke(hud, new object[] { onEdit });
                 }
             }
-            Console.WriteLine("PASS native Paper HUD body double-click opens the settlement preview in both desktop modes");
+            Console.WriteLine("PASS native Paper HUD body double-click opens the statistics preview in both desktop modes");
             config.PaperHudFollowBoard = false;
             CheckGeminiDesktopModes(hud, config, antigravity, output);
             if (geminiReads != 1)

@@ -57,7 +57,7 @@ namespace CodexToolsHost.Model
         private const int StandardConfigVersion = 11;
         private const int PaperConfigVersion = 14;
         private const int PixelProfileVersion = 12;
-        internal const string DefaultPaperEodTriggerTime = "18:30";
+        internal const int PaperQrPhoneMaxLength = 20;
         internal const int MinPaperHudSize = 200, MaxPaperHudSize = 400;
         private readonly object _saveSync = new object();
         private readonly bool _paperProfile;
@@ -96,10 +96,9 @@ namespace CodexToolsHost.Model
             PaperSlot2 = PaperSlots.Id(PaperSlotContent.Note);
             PaperEodEnabled = true;
             PaperEodStyle = "receipt";
-            PaperEodTriggerTime = DefaultPaperEodTriggerTime;
             PaperEodOnLockOrShutdown = true;
             PaperEodSignoff = EndOfDaySummary.DefaultSignoff;
-            PaperLastEodDate = PaperPendingEodDate = "";
+            PaperQrPhone = "";
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
             UpdateChecksEnabled = true;
@@ -168,12 +167,9 @@ namespace CodexToolsHost.Model
         public string PaperSlot2 { get; set; }
         public bool PaperEodEnabled { get; set; }
         public string PaperEodStyle { get; set; }
-        public string PaperEodTriggerTime { get; set; }
         public bool PaperEodOnLockOrShutdown { get; set; }
         public string PaperEodSignoff { get; set; }
-        public string PaperLastEodDate { get; set; }
-        // A persisted pre-commit guard survives a lost USB acknowledgement or host exit.
-        internal string PaperPendingEodDate { get; set; }
+        public string PaperQrPhone { get; set; }
         public bool QuotaHudChartExpanded { get; set; }
         public string UsageDisplayScope { get; set; }
         public bool UpdateChecksEnabled { get; set; }
@@ -203,30 +199,31 @@ namespace CodexToolsHost.Model
             }
         }
 
-        internal static TimeSpan PaperEodTime(string value)
+        internal static string FilterPaperQrPhone(string value)
         {
-            DateTime time;
-            return DateTime.TryParseExact(value, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out time)
-                ? time.TimeOfDay : TimeSpan.FromMinutes(18 * 60 + 30);
+            var phone = new StringBuilder(PaperQrPhoneMaxLength);
+            foreach (char character in value ?? "")
+            {
+                if (phone.Length == PaperQrPhoneMaxLength) break;
+                if ((character >= '0' && character <= '9') || "-+ ()".IndexOf(character) >= 0)
+                    phone.Append(character);
+            }
+            return phone.ToString();
         }
 
         internal static string NormalizePaperEodStyle(string value) { return value == "daily" ? "daily" : "receipt"; }
-
-        private static string NormalizePaperEodDate(string value)
-        {
-            DateTime date;
-            return DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)
-                ? value : "";
-        }
 
         private void NormalizePaperStudioSettings()
         {
             for (byte slot = 0; slot < PaperSlots.Count; slot++) SetPaperSlot(slot, PaperSlots.Id(PaperSlots.Resolve(this, slot)));
             PaperEodStyle = NormalizePaperEodStyle(PaperEodStyle);
-            PaperEodTriggerTime = PaperEodTime(PaperEodTriggerTime).ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+            if (string.IsNullOrWhiteSpace(PaperEodSignoff) || PaperEodSignoff.Trim() == "今日收工 · 明日继续")
+            {
+                PaperEodSignoff = EndOfDaySummary.DefaultSignoff;
+                NeedsSave = true;
+            }
             PaperEodSignoff = PaperRender.NormalizeEndOfDaySignoff(PaperEodSignoff);
-            PaperLastEodDate = NormalizePaperEodDate(PaperLastEodDate);
-            PaperPendingEodDate = NormalizePaperEodDate(PaperPendingEodDate);
+            PaperQrPhone = FilterPaperQrPhone(PaperQrPhone).Trim();
         }
 
         public static string[] BindingKeys = new string[]
@@ -287,23 +284,6 @@ namespace CodexToolsHost.Model
             lock (_saveSync) SaveCore();
         }
 
-        internal void SavePaperEodDate(string day, bool pending)
-        {
-            lock (_saveSync)
-            {
-                string previousPending = PaperPendingEodDate;
-                if (!pending) PaperLastEodDate = day;
-                PaperPendingEodDate = pending ? day : "";
-                try { SaveCore(); }
-                catch
-                {
-                    // Keep a confirmed write protected in memory even if the final save fails.
-                    if (pending) PaperPendingEodDate = previousPending;
-                    throw;
-                }
-            }
-        }
-
         private void SaveCore()
         {
             ConfigVersion = _paperProfile ? PaperConfigVersion : StandardConfigVersion;
@@ -354,11 +334,9 @@ namespace CodexToolsHost.Model
                     values["paperSlot" + slot] = PaperSlots.Id(PaperSlots.Resolve(this, slot));
                 values["paperEodEnabled"] = PaperEodEnabled;
                 values["paperEodStyle"] = NormalizePaperEodStyle(PaperEodStyle);
-                values["paperEodTriggerTime"] = PaperEodTime(PaperEodTriggerTime).ToString(@"hh\:mm", CultureInfo.InvariantCulture);
                 values["paperEodOnLockOrShutdown"] = PaperEodOnLockOrShutdown;
                 values["paperEodSignoff"] = PaperRender.NormalizeEndOfDaySignoff(PaperEodSignoff);
-                values["paperLastEodDate"] = NormalizePaperEodDate(PaperLastEodDate);
-                values["paperPendingEodDate"] = NormalizePaperEodDate(PaperPendingEodDate);
+                values["paperQrPhone"] = FilterPaperQrPhone(PaperQrPhone).Trim();
             }
             values["quotaHudChartExpanded"] = QuotaHudChartExpanded;
             values["usageDisplayScope"] = NormalizeUsageScope(UsageDisplayScope);
@@ -520,11 +498,9 @@ namespace CodexToolsHost.Model
                 PaperSlot2 = ReadString(values, "paperSlot2");
                 PaperEodEnabled = ReadBool(values, "paperEodEnabled") ?? true;
                 PaperEodStyle = ReadString(values, "paperEodStyle");
-                PaperEodTriggerTime = ReadString(values, "paperEodTriggerTime");
                 PaperEodOnLockOrShutdown = ReadBool(values, "paperEodOnLockOrShutdown") ?? true;
                 PaperEodSignoff = ReadString(values, "paperEodSignoff");
-                PaperLastEodDate = ReadString(values, "paperLastEodDate");
-                PaperPendingEodDate = ReadString(values, "paperPendingEodDate");
+                PaperQrPhone = ReadString(values, "paperQrPhone");
                 NormalizePaperStudioSettings();
             }
             QuotaHudChartExpanded = ReadBool(values, "quotaHudChartExpanded") ?? true;

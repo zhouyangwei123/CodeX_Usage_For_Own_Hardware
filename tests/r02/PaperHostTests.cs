@@ -285,13 +285,18 @@ internal static class PaperHostTests
     private static void CheckStudioFrames(string previewDirectory)
     {
         var hasRound = typeof(PaperRender).GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
-        var pixelFont = typeof(PaperRender).Assembly.GetType("CodexToolsHost.Paper.PaperPixelFont", true);
+        var pixelFont = PixelFontType;
         var hasPixel = pixelFont.GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
-        Check("AI 额度编码热力近10周一三五日少多连签天今今日活跃峰值时"
+        const string glyphs = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz%:/-.!+=()| ";
+        Check("AI 额度编码热力近10周一三五日少多连签天今速今日活跃峰值时统计"
             .All(c => (bool)hasRound.Invoke(null, new object[] { c })) &&
-            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz%:/-.!+=()| "
-            .All(c => (bool)hasPixel.Invoke(null, new object[] { c })) &&
-            !(bool)hasPixel.Invoke(null, new object[] { '↻' }), "all fixed Round16 and PixelBold characters are available");
+            glyphs.All(c => (bool)hasPixel.Invoke(null, new object[] { c })) &&
+            Enumerable.Range(32, 95).All(c => PaperPixelFont.HasMediumGlyph((char)c)) &&
+            !PaperPixelFont.HasMediumGlyph('↻') && PaperPixelFont.MediumHeight == 13 &&
+            MediumWidth("0123456789") == 69, "legacy font stays available and PixelMedium covers printable ASCII at 13 px");
+        var stems = new List<int>();
+        PaperPixelFont.DrawMedium("0", 0, 0, (x, y) => { if (y == 6) stems.Add(x); });
+        Check(stems.SequenceEqual(new[] { 0, 1, 4, 5 }), "medium digits keep two-pixel stems and an open counter");
 
         var now = LocalTime(new DateTime(2026, 12, 5), 18, 35);
         var shortReset = now.AddMinutes(115);
@@ -327,35 +332,44 @@ internal static class PaperHostTests
         using (Bitmap lowPreview = PaperRender.Preview(warning))
         using (Bitmap threshold = PaperRender.Preview(PaperRender.QuotaDual(codex, new AntigravityQuota(.199m, .64m), now)))
         {
-            Check(BlackPixels(shown, 32, 56, 8, 8) == 64 && BlackPixels(shown, 32, 82, 135, 2) == 0 &&
-                BlackPixels(shown, 150, 56, 7, 7) > 0 && BlackPixels(hidden, 150, 56, 7, 7) == 0 &&
-                hidden.GetPixel(143, 54).R == 0 && shown.GetPixel(143, 54).R == 255 &&
-                BlackPixels(missing, 32, 144, 70, 9) == 0 && BlackPixels(missing, 32, 171, 70, 9) == 0,
+            Check(BlackPixels(shown, 30, 56, 8, 8) == 64 &&
+                BlackPixels(shown, 129, 57, 7, 7) > 0 && BlackPixels(hidden, 132, 57, 4, 7) == 0 &&
+                BlackPixels(shown, 28, 54, 54, 1) == 54 && BlackPixels(hidden, 28, 54, 104, 1) == 104 &&
+                BlackPixels(missing, 30, 144, 50, 9) == 0 && BlackPixels(missing, 30, 171, 50, 9) == 0,
                 "quota progress patterns, reset icon toggle, widened bars and missing Antigravity data");
-            Check(BlackPixels(lowPreview, 115, 30, 28, 13) > 0 &&
-                BlackPixels(lowPreview, 115, 118, 28, 13) > 0 &&
-                BlackPixels(threshold, 115, 118, 28, 13) > 0 &&
-                BlackPixels(lowPreview, 101, 115, 13, 17) == 0,
+            Check(BlackPixels(lowPreview, 115, 30, 25, 13) > 0 &&
+                BlackPixels(lowPreview, 115, 118, 25, 13) > 0 &&
+                BlackPixels(threshold, 115, 118, 25, 13) > 0 &&
+                BlackPixels(lowPreview, 100, 115, 12, 17) == 0,
                 "weekly Codex and five-hour Antigravity warnings have clear badge spacing");
             Check(TextPixelsMatch(shown, "7D 68%", 192, 27, 2, true) &&
-                TextPixelsMatch(shown, "7D", 8, 55) && TextPixelsMatch(shown, "68%", 139, 55, 1, true) &&
-                TextPixelsMatch(shown, longReset.ToString("MM/dd", CultureInfo.InvariantCulture), 192, 55, 1, true) &&
-                TextPixelsMatch(shown, "DAY 1.84M", 8, 84) && TextPixelsMatch(shown, "RATE 3.1K/M", 192, 84, 1, true) &&
-                TextPixelsMatch(shown, "5H", 8, 143) && TextPixelsMatch(shown, "7D", 8, 170) &&
-                TextPixelsMatch(lowPreview, "7D 17%", 192, 31, 1, true),
-                "quota bitmap has exact Codex weekly, daily and closed-hour values and both Antigravity rows");
+                MediumPixelsMatch(shown, "12/05", 192 - MediumWidth("12/05"), 4) &&
+                MediumPixelsMatch(shown, "7D", 8, 54) && MediumPixelsMatch(shown, "68%", 124 - MediumWidth("68%"), 54) &&
+                MediumPixelsMatch(shown, "12/09", 192 - MediumWidth("12/09"), 54) &&
+                MediumPixelsMatch(shown, "1.84M", 26, 82) && MediumPixelsMatch(shown, "3.1K/M", 192 - MediumWidth("3.1K/M"), 82) &&
+                BlackPixels(shown, 8, 80, 16, 16) > 0 && BlackPixels(shown, 192 - MediumWidth("3.1K/M") - 18, 80, 16, 16) > 0 &&
+                MediumPixelsMatch(shown, "5H", 8, 142) && MediumPixelsMatch(shown, "7D", 8, 169) &&
+                MediumPixelsMatch(lowPreview, "7D 17%", 192 - MediumWidth("7D 17%"), 29),
+                "quota uses exact medium-size dates, labels, percentages, reset times, totals and rates");
         }
+        using (var full = PaperRender.Preview(PaperRender.QuotaDual(codex,
+            new AntigravityQuota(1m, 1m, now.AddHours(1), longReset, now, false), now)))
+            Check(MediumPixelsMatch(full, "100%", 124 - MediumWidth("100%"), 142) &&
+                MediumPixelsMatch(full, "19:35", 192 - MediumWidth("19:35"), 142) &&
+                BlackPixels(full, 82, 142, 124 - MediumWidth("100%") - 82, 13) == 0 &&
+                BlackPixels(full, 124, 142, 5, 13) == 0 && BlackPixels(full, 136, 142, 20, 13) == 0,
+                "100%, the reset icon, and 19:35 fit between untouched white gaps");
         Set(todayRow, "InputTokens", 12380000L);
         Set(quotaUsage, "RecentActivity", new List<UsageActivityEvent> { Activity(now.AddMinutes(-5), 5994000, 0) }.AsReadOnly());
         using (var wide = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, quotaUsage)))
-            Check(TextPixelsMatch(wide, "DAY 12.8M", 8, 84) && TextPixelsMatch(wide, "RATE 99.9K/M", 192, 84, 1, true) &&
-                BlackPixels(wide, 64, 84, 48, 9) == 0, "wide daily and rate labels keep a clear gap");
+            Check(MediumPixelsMatch(wide, "12.8M", 26, 82) && MediumPixelsMatch(wide, "99.9K/M", 192 - MediumWidth("99.9K/M"), 82) &&
+                BlackPixels(wide, 64, 80, 52, 16) == 0, "wide daily and rate labels keep a clear gap");
         using (var noUsage = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now)))
         using (var idle = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, Report(now, new List<UsageActivityEvent>()))))
         using (var small = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true,
             Report(now, new List<UsageActivityEvent> { Activity(now.AddMinutes(-5), 51000, 0) }))))
-            Check(TextPixelsMatch(noUsage, "DAY --", 8, 84) && TextPixelsMatch(noUsage, "RATE --", 192, 84, 1, true) &&
-                TextPixelsMatch(idle, "RATE 0/M", 192, 84, 1, true) && TextPixelsMatch(small, "RATE 850/M", 192, 84, 1, true),
+            Check(MediumPixelsMatch(noUsage, "--", 26, 82) && MediumPixelsMatch(noUsage, "--", 192 - MediumWidth("--"), 82) &&
+                MediumPixelsMatch(idle, "0/M", 192 - MediumWidth("0/M"), 82) && MediumPixelsMatch(small, "850/M", 192 - MediumWidth("850/M"), 82),
                 "quota distinguishes unavailable, observed zero and sub-thousand token rates");
 
         var rows = new List<UsageRow>();
@@ -413,7 +427,7 @@ internal static class PaperHostTests
     private static bool TextPixelsMatch(Bitmap image, string text, int x, int y, int scale = 1, bool rightAligned = false)
     {
         const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
-        var font = typeof(PaperRender).Assembly.GetType("CodexToolsHost.Paper.PaperPixelFont", true);
+        var font = PixelFontType;
         int width = (int)font.GetMethod("Measure", flags).Invoke(null, new object[] { text, scale });
         var expected = new bool[width, 9 * scale];
         Action<int, int> setInk = (column, row) => expected[column, row] = true;
@@ -425,19 +439,55 @@ internal static class PaperHostTests
         return true;
     }
 
+    private static readonly Type PixelFontType = typeof(PaperRender).Assembly.GetType("CodexToolsHost.Paper.PaperPixelFont", true);
+
+    private static int MediumWidth(string text)
+    {
+        return PaperPixelFont.MeasureMedium(text);
+    }
+
+    private static bool MediumPixelsMatch(Bitmap image, string text, int x, int y, bool white = false)
+    {
+        var expected = new bool[MediumWidth(text), 13];
+        PaperPixelFont.DrawMedium(text, 0, 0, (column, row) => expected[column, row] = true);
+        for (int row = 0; row < expected.GetLength(1); row++)
+            for (int column = 0; column < expected.GetLength(0); column++)
+                if ((image.GetPixel(x + column, y + row).R == (white ? 255 : 0)) != expected[column, row]) return false;
+        return true;
+    }
+
     private static void CheckEmbeddedQr(string output)
     {
+        var now = LocalTime(new DateTime(2026, 12, 5), 13);
+        const string phone = "138-0000-0000", longPhone = "01234567890123456789";
         var assembly = typeof(PaperRender).Assembly;
-        byte[] frame = PaperRender.WeChatQr();
+        byte[] frame = PaperRender.WeChatQr(phone, now);
         using (Stream stream = assembly.GetManifestResourceStream("CodexToolsHost.Paper.WeChatQr"))
         using (var reader = new BinaryReader(stream))
-            Check(stream.Length == 5000 && frame.Length == 5000 && frame.SequenceEqual(reader.ReadBytes(5000)) &&
-                frame.Any(value => value != 0) && frame.Any(value => value != 255),
-                "the release EXE contains the exact native 5000-byte WeChat QR frame");
+        {
+            byte[] asset = reader.ReadBytes(5000);
+            Check(stream.Length == 5000 && frame.Length == 5000 && frame.Take(180 * 25).SequenceEqual(asset.Take(180 * 25)) &&
+                asset.Skip(168 * 25).All(value => value == 255) && frame.Skip(193 * 25).All(value => value == 255),
+                "the QR renderer preserves the embedded symbol, quiet zone and white margin outside the footer");
+        }
+        using (var preview = PaperRender.Preview(frame))
+        using (var longest = PaperRender.Preview(PaperRender.WeChatQr(longPhone + "77", now)))
+        using (var dateOnly = PaperRender.Preview(PaperRender.WeChatQr("  ", now)))
+        {
+            const string date = "12/05", fullDate = "2026/12/05";
+            int dateX = 190 - MediumWidth(date), phoneRight = 10 + MediumWidth(longPhone);
+            Check(MediumPixelsMatch(preview, phone, 10, 180) && MediumPixelsMatch(preview, date, dateX, 180) &&
+                MediumPixelsMatch(longest, longPhone, 10, 180) && MediumPixelsMatch(longest, date, dateX, 180) &&
+                dateX - phoneRight >= 8 && BlackPixels(longest, phoneRight, 180, dateX - phoneRight, 13) == 0 &&
+                MediumPixelsMatch(dateOnly, fullDate, 100 - MediumWidth(fullDate) / 2, 180),
+                "QR footer fits a 20-character phone and date or centers the full date without a phone");
+        }
         byte first = frame[0];
         frame[0] ^= 255;
-        byte[] fresh = PaperRender.WeChatQr();
-        Check(!ReferenceEquals(frame, fresh) && fresh[0] == first, "QR callers receive a copy of the cached frame");
+        byte[] fresh = PaperRender.WeChatQr(phone, now);
+        Check(!ReferenceEquals(frame, fresh) && fresh[0] == first &&
+            PaperRender.WeChatQr().SequenceEqual(PaperRender.WeChatQr("", DateTimeOffset.Now)) &&
+            !fresh.SequenceEqual(PaperRender.WeChatQr(phone, now.AddDays(1))), "QR frames are independent and the date follows the local day");
         SaveStudioPreview(output, "wechat-qr-embedded", fresh);
     }
 
@@ -487,42 +537,34 @@ internal static class PaperHostTests
         var summary = new EndOfDaySummary(now, 1420000, 420000, 9, 15, hourly, 68, 92);
         var receipt = PaperRender.EndOfDayStartup(summary);
         var daily = PaperRender.EndOfDayStartup(summary, "daily");
-        var hasRound = typeof(PaperRender).GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
-        var hasPixel = typeof(PaperRender).Assembly.GetType("CodexToolsHost.Paper.PaperPixelFont")
-            .GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
-        Check((EndOfDaySummary.DefaultSignoff + "入出会话次峰值时夜猫爆肝高产专注稳健轻码")
-                .All(c => (bool)hasRound.Invoke(null, new object[] { c })) &&
-            "CODING RECEIPT DATE TOTAL TOK IN/OUT SESSIONS (PEAK 15H) CDX / AGY STAMP 68% 1.84M --"
-                .All(c => (bool)hasPixel.Invoke(null, new object[] { c })), "Stage 2 fixed copy has native pixel glyphs");
         Check(receipt.Length == 5000 && daily.Length == 5000 && !receipt.SequenceEqual(daily) &&
-            receipt.SequenceEqual(PaperRender.EndOfDayStartup(new EndOfDaySummary(now.AddMinutes(2), 1420000, 420000, 9, 15, hourly, 68, 92))),
-            "receipt and daily are distinct monochrome frames with a stable same-date CRC");
+            receipt.SequenceEqual(PaperRender.EndOfDayStartup(new EndOfDaySummary(now.AddHours(1), 1420000, 420000, 9, 15, hourly, 68, 92))),
+            "receipt and daily are distinct monochrome frames and unchanged statistics keep the same CRC across hours");
         using (var small = PaperRender.Preview(receipt))
         using (var report = PaperRender.Preview(daily))
         {
-            Check(small.GetPixel(8, 100).R == 0 && small.GetPixel(9, 100).R == 0 &&
-                small.GetPixel(126, 121).R == 0 && small.GetPixel(128, 123).R == 255 && small.GetPixel(130, 125).R == 0 &&
-                BlackPixels(small, 68, 124, 7, 28) == 7 * 28 && BlackPixels(small, 121, 120, 5, 45) == 0,
-                "receipt uses a 12-hour chart beside the double-line stamp");
-            Check(new[] { new Point(179, 11), new Point(185, 15), new Point(185, 22) }.All(point =>
-                report.GetPixel(point.X, point.Y).R == 0 && report.GetPixel(point.X + 1, point.Y).R == 0 &&
-                report.GetPixel(point.X, point.Y + 1).R == 0) &&
-                report.GetPixel(18, 172).R == 0 && BlackPixels(report, 30, 175, 140, 16) < 140 * 16,
-                "daily uses three cross stars and a white-on-black signoff");
+            string signoff = EndOfDaySummary.DefaultSignoff;
+            int footerX = 100 - MediumWidth(signoff) / 2;
+            Check(signoff == "Let us go then U n I" && MediumPixelsMatch(small, "STATS", 14, 8) &&
+                MediumPixelsMatch(small, "12/05", 186 - MediumWidth("12/05"), 8) &&
+                MediumPixelsMatch(small, "TOTAL", 14, 31) && TextPixelsMatch(small, "1.84M", 186, 29, 2, true) &&
+                MediumPixelsMatch(small, "IN/OUT", 14, 52) && MediumPixelsMatch(small, "1.42M/420K", 186 - MediumWidth("1.42M/420K"), 52) &&
+                MediumPixelsMatch(small, "SES/PK", 14, 71) && MediumPixelsMatch(small, "9 / 15H", 186 - MediumWidth("9 / 15H"), 71) &&
+                MediumPixelsMatch(small, "CDX/AGY", 14, 90) && MediumPixelsMatch(small, "68% / 92%", 186 - MediumWidth("68% / 92%"), 90) &&
+                MediumPixelsMatch(small, signoff, footerX, 170), "receipt rows and footer match their native bitmap positions");
+            Check(small.GetPixel(8, 2).R == 0 && small.GetPixel(8, 196).R == 0 &&
+                BlackPixels(small, 6, 100, 2, 1) == 2 && BlackPixels(small, 192, 100, 2, 1) == 2 &&
+                new[] { 23, 109, 158 }.All(y => BlackPixels(small, 14, y, 6, 1) == 3) &&
+                BlackPixels(small, 101, 116, 11, 22) == 11 * 22 &&
+                BlackPixels(small, 112, 114, 3, 24) == 0 && BlackPixels(small, 14, 138, 172, 1) == 172 &&
+                Enumerable.Range(0, 12).All(i => BlackPixels(small, 17 + 14 * i, 137, 11, 1) == 11) &&
+                TextPixelsMatch(small, "09", 17, 141) && TextPixelsMatch(small, "15", 101, 141) && TextPixelsMatch(small, "20", 171, 141) &&
+                BlackPixels(small, 14, 150, 172, 8) == 0, "full-width 12-hour chart has separated bars, compact ticks and no stamp");
+            Check(BlackPixels(report, 12, 11, 64, 16) > 0 && MediumPixelsMatch(report, "12/05", 90, 13) &&
+                MediumPixelsMatch(report, "1.42M", 30, 79) && MediumPixelsMatch(report, "420K", 122, 79) &&
+                MediumPixelsMatch(report, "15H", 138, 142) && MediumPixelsMatch(report, signoff, footerX, 178, true),
+                "daily report uses medium statistics and a white-on-black medium footer");
         }
-        var stamps = new[] { 49999, 50000, 300000, 1000000, 3000000, 3000000 }.Select((count, index) =>
-        {
-            var frame = PaperRender.EndOfDayStartup(new EndOfDaySummary(now, count, 0, 1, index == 5 ? 4 : 15, hourly));
-            using (var preview = PaperRender.Preview(frame))
-            using (var stamp = preview.Clone(new Rectangle(131, 126, 49, 19), PixelFormat.Format1bppIndexed))
-            {
-                var pixels = new List<int>();
-                for (int y = 0; y < stamp.Height; y++)
-                    for (int x = 0; x < stamp.Width; x++) pixels.Add(stamp.GetPixel(x, y).R);
-                return string.Join(",", pixels);
-            }
-        }).ToArray();
-        Check(stamps.Distinct().Count() == 6, "all five token bands and the overnight override produce distinct stamps");
         var fixtures = new[] { "继续向前\U0001f642", new string('收', 41), new string('W', 40), "今日\n收工" };
         foreach (string invalid in fixtures)
         {
@@ -533,8 +575,16 @@ internal static class PaperHostTests
             Check(rejected && fallback.SignoffText == EndOfDaySummary.DefaultSignoff &&
                 PaperRender.EndOfDayStartup(fallback).SequenceEqual(receipt), "invalid signoff is rejected interactively and safe in background rendering");
         }
-        Check(Encoding.UTF8.GetByteCount(PaperRender.ValidateEndOfDaySignoff("午后继续向前")) == 18,
-            "valid custom signoff is retained as UTF-8 metadata");
+        const string custom = "午后继续向前";
+        var customFrame = PaperRender.EndOfDayStartup(new EndOfDaySummary(now, 1420000, 420000, 9, 15, hourly, 68, 92, custom));
+        using (var preview = PaperRender.Preview(customFrame))
+            Check(Encoding.UTF8.GetByteCount(PaperRender.ValidateEndOfDaySignoff(custom)) == 18 &&
+                customFrame.Take(168 * 25).SequenceEqual(receipt.Take(168 * 25)) && BlackPixels(preview, 52, 168, 96, 16) > 0 &&
+                BlackPixels(preview, 14, 168, 38, 16) == 0 && BlackPixels(preview, 148, 168, 38, 16) == 0,
+                "custom CJK footer keeps its UTF-8 metadata and renders centered with Round16");
+        var wideCustom = new string('W', 20);
+        Check(MediumWidth(wideCustom) > 172 && PaperRender.ValidateEndOfDaySignoff(wideCustom) == wideCustom,
+            "existing wide ASCII footers still fit through the Round16 fallback");
         using (var link = new SimulatedPaperLink())
         using (var driver = new PaperClient(link))
         {
@@ -559,29 +609,39 @@ internal static class PaperHostTests
         Check(config.ConfigVersion == 14 && config.NeedsSave && config.PaperHudSizePixels == 270 &&
             config.PaperHudFollowBoard && config.QuotaHudStyle == "glass" && !config.PaperShowQuotaReset &&
             config.PaperSlot0 == "quota_dual" && config.PaperSlot1 == "heatmap_70d" && config.PaperSlot2 == "note" &&
-            config.PaperEodEnabled && config.PaperEodStyle == "receipt" && config.PaperEodTriggerTime == "18:30" &&
-            config.PaperEodOnLockOrShutdown && config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff && config.PaperLastEodDate == "",
-            "v13 migrates to v14 with preserved settings and Stage 2 defaults");
+            config.PaperEodEnabled && config.PaperEodStyle == "receipt" && config.PaperEodOnLockOrShutdown &&
+            config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff && config.PaperQrPhone == "",
+            "v13 migrates to v14 with preserved settings and the statistics and QR defaults");
         config.PaperSlot0 = "note";
         config.PaperSlot1 = "wechat_qr";
         config.PaperSlot2 = "eod_receipt";
         config.PaperEodEnabled = config.PaperEodOnLockOrShutdown = false;
         config.PaperEodStyle = "daily";
-        config.PaperEodTriggerTime = "07:05";
         config.PaperEodSignoff = "继续向前";
-        config.PaperLastEodDate = "2026-12-05";
+        config.PaperQrPhone = "+86 (138) 0000-0000";
         config.Save();
         config = AppConfig.LoadR02(profile);
         Check(!config.NeedsSave && config.PaperSlot0 == "note" && config.PaperSlot1 == "wechat_qr" &&
             config.PaperSlot2 == "eod_receipt" && !config.PaperEodEnabled && !config.PaperEodOnLockOrShutdown &&
-            config.PaperEodStyle == "daily" && config.PaperEodTriggerTime == "07:05" && config.PaperEodSignoff == "继续向前" &&
-            config.PaperLastEodDate == "2026-12-05", "v14 persists all slot and end-of-day preferences");
+            config.PaperEodStyle == "daily" && config.PaperEodSignoff == "继续向前" &&
+            config.PaperQrPhone == "+86 (138) 0000-0000", "v14 persists statistics, slot assignments and the QR phone");
+        foreach (string old in new[] { "", "今日收工 · 明日继续" })
+        {
+            File.WriteAllText(config.ConfigPath, "{\"configVersion\":14,\"paperEodTriggerTime\":\"18:30\"," +
+                "\"paperLastEodDate\":\"2026-12-05\",\"paperPendingEodDate\":\"2026-12-05\",\"paperEodSignoff\":\"" + old + "\"}");
+            config = AppConfig.LoadR02(profile);
+            Check(config.NeedsSave && config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff,
+                "empty and legacy v14 footers migrate to the new default");
+            config.Save();
+            string saved = File.ReadAllText(config.ConfigPath);
+            Check(!saved.Contains("paperEodTriggerTime") && !saved.Contains("paperLastEodDate") && !saved.Contains("paperPendingEodDate"),
+                "saving v14 omits the obsolete daily schedule keys");
+        }
         File.WriteAllText(config.ConfigPath, "{\"configVersion\":14,\"paperSlot2\":\"unknown\",\"paperEodStyle\":\"unknown\"," +
-            "\"paperEodTriggerTime\":\"25:30\",\"paperLastEodDate\":\"2026-02-30\",\"paperEodSignoff\":\"\\ud83d\\ude42\"}");
+            "\"paperQrPhone\":\"a012345678901234567890?\",\"paperEodSignoff\":\"\\ud83d\\ude42\"}");
         config = AppConfig.LoadR02(profile);
-        Check(config.PaperSlot2 == "note" && config.PaperEodStyle == "receipt" && config.PaperEodTriggerTime == "18:30" &&
-            config.PaperLastEodDate == "" && config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff,
-            "invalid persisted settings recover to usable defaults");
+        Check(config.PaperSlot2 == "note" && config.PaperEodStyle == "receipt" && config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff &&
+            config.PaperQrPhone == "01234567890123456789", "invalid settings recover and phone input is safely bounded");
         File.WriteAllText(config.ConfigPath, "{\"configVersion\":14,\"paperSlot0\":\"image\",\"paperSlot1\":\"webhook\"," +
             "\"paperHttpEnabled\":true,\"paperHttpPort\":18432,\"paperHttpToken\":\"synthetic-legacy-value\"}");
         config = AppConfig.LoadR02(profile);
@@ -867,6 +927,12 @@ internal static class PaperHostTests
             Check(SpinWait.SpinUntil(() => sync.LastStatisticsSync.HasValue, 1800) &&
                 link.HasPage(1, PaperClient.Crc32(PaperRender.WeChatQr())) && !sync.IsStartupReady,
                 "the slot sends the embedded QR on a simulated R0.2 without startup support");
+            int qrWrites = link.PageTransfers(1);
+            config.PaperQrPhone = "138-0000-0000";
+            uint qrCrc = PaperClient.Crc32(PaperRender.WeChatQr(config.PaperQrPhone, DateTimeOffset.Now));
+            typeof(PaperSync).GetMethod("QueueQrUpdate", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(sync, null);
+            Check(SpinWait.SpinUntil(() => link.HasPage(1, qrCrc), 1800) && sync.RefreshAsync().Wait(1800) &&
+                link.PageTransfers(1) == qrWrites + 1, "the configured QR footer syncs and an identical frame skips retransmission");
             int before = link.PageTransfers(2);
             link.ReportSelection(2);
             now = DateTimeOffset.Now;
@@ -902,12 +968,12 @@ internal static class PaperHostTests
         var config = AppConfig.LoadR02(profile);
         config.PaperEodEnabled = false;
         var codex = new DelayedQuotaSource();
-        var evening = LocalTime(DateTime.Today.AddDays(10), 18, 30);
+        var first = LocalTime(DateTime.Today.AddDays(10), 17, 55);
         string sessions = Path.Combine(profile, "sessions");
         Directory.CreateDirectory(sessions);
         string manualLog = Path.Combine(sessions, "manual.jsonl");
         File.WriteAllText(manualLog, "");
-        codex.Publish(new QuotaSnapshot(87, 68, null, null, evening, false, 300, 10080, ""));
+        codex.Publish(new QuotaSnapshot(87, 68, null, null, first, false, 300, 10080, ""));
         codex.FinishRefresh();
         using (var gemini = new AntigravityQuotaService(() => new AntigravityQuota(.5m, .92m)))
         using (var link = new SimulatedPaperLink())
@@ -920,64 +986,81 @@ internal static class PaperHostTests
             using (var sync = new PaperSync(bridge, usage, null, config, gemini))
             {
                 Check(SpinWait.SpinUntil(() => sync.LastStatisticsSync.HasValue, 1800), "startup capability fixture is ready");
-                SetUsageDay(usage, evening);
+                SetUsageDay(usage, first);
                 config.PaperEodEnabled = true;
-                Check(!TryEod(sync, true, evening).GetAwaiter().GetResult() && link.PageTransfers(3) == 0,
-                    "firmware without Page 3 support never attempts end-of-day startup writes");
+                Check(!TryEod(sync, true, first).GetAwaiter().GetResult() && !TryEod(sync, false, first).GetAwaiter().GetResult() &&
+                    link.PageTransfers(3) == 0, "firmware without Page 3 support skips all statistics startup writes");
                 config.PaperEodEnabled = false;
                 link.EmitInfo(info);
                 Check(SpinWait.SpinUntil(() => sync.LastStatisticsSync.HasValue && sync.IsStartupReady, 1800), "Page 3 capability can be picked up on re-identification");
-                SetUsageDay(usage, evening);
-                Check(!TryEod(sync, true, evening).GetAwaiter().GetResult(), "disabled auto settlement ignores Windows session events");
+                SetUsageDay(usage, first);
+                Check(!TryEod(sync, true, first).GetAwaiter().GetResult() && !TryEod(sync, false, first).GetAwaiter().GetResult(),
+                    "disabled hourly updates skip the clock and Windows session events");
                 config.PaperEodEnabled = true;
                 config.PaperEodOnLockOrShutdown = false;
-                Check(!TryEod(sync, false, evening.AddMinutes(-1)).GetAwaiter().GetResult() &&
-                    !TryEod(sync, true, evening.AddMinutes(-1)).GetAwaiter().GetResult() && link.PageTransfers(3) == 0,
-                    "time threshold and lock/shutdown preference prevent early writes");
-                var callbacks = Enumerable.Range(0, 8).Select(_ => TryEod(sync, false, evening)).ToArray();
-                Check(Task.WaitAll(callbacks, 3500) && callbacks.Any(task => task.Result) && link.PageTransfers(3) == 1 &&
-                    AppConfig.LoadR02(profile).PaperLastEodDate == DayKey(evening), "timed settlement commits and persists once under concurrent triggers");
+                Check(!TryEod(sync, true, first).GetAwaiter().GetResult() && link.PageTransfers(3) == 0,
+                    "the lock and shutdown preference gates session events independently of the clock");
+                var callbacks = Enumerable.Range(0, 8).Select(_ => TryEod(sync, false, first)).ToArray();
+                Check(Task.WaitAll(callbacks, 3500) && callbacks.Any(task => task.Result) && link.PageTransfers(3) == 1,
+                    "concurrent hourly checks commit just once before the former 18:30 threshold");
                 var hourly = new long[24];
                 hourly[9] = 520000;
                 hourly[15] = 1320000;
-                uint expected = PaperClient.Crc32(PaperRender.EndOfDayStartup(new EndOfDaySummary(evening, 1420000, 420000, 2, 15, hourly, 68, 92)));
+                uint expected = PaperClient.Crc32(PaperRender.EndOfDayStartup(new EndOfDaySummary(first, 1420000, 420000, 2, 15, hourly, 68, 92)));
                 Check(sync.Startup.ImageCrc == expected && sync.Startup.Text == EndOfDaySummary.DefaultSignoff,
                     "startup record uses today's input/output, distinct sessions, full-day peak, and both weekly quotas");
-                var nextMorning = evening.AddDays(1).AddHours(-3.5);
+                var nextHour = first.AddMinutes(5);
+                int queries = link.StartupQueries;
+                Check(!TryEod(sync, false, first.AddMinutes(1)).GetAwaiter().GetResult() && link.StartupQueries == queries &&
+                    !TryEod(sync, false, nextHour).GetAwaiter().GetResult() && link.StartupQueries == queries + 1 && link.PageTransfers(3) == 1,
+                    "crossing a local hour rechecks the board CRC and an idle hour has zero Page 3 writes");
+
+                SetUsageDay(usage, nextHour.AddMinutes(1), 235000);
                 config.PaperEodOnLockOrShutdown = true;
-                Check(!TryEod(sync, true, evening.AddMinutes(1)).GetAwaiter().GetResult() &&
-                    !TryEod(sync, true, nextMorning).GetAwaiter().GetResult() && link.PageTransfers(3) == 1,
-                    "session triggers skip a settled date and a new date with no usage");
-                SetUsageDay(usage, nextMorning);
+                Check(TryEod(sync, true, nextHour.AddMinutes(1)).GetAwaiter().GetResult() &&
+                    !TryEod(sync, true, nextHour.AddMinutes(2)).GetAwaiter().GetResult() && link.PageTransfers(3) == 2,
+                    "lock or shutdown syncs changed usage during the same hour and skips identical pixels");
+
+                var followingHour = nextHour.AddHours(1);
+                SetUsageDay(usage, followingHour, 370000);
                 config.PaperEodStyle = "daily";
                 config.PaperEodSignoff = "继续向前";
+                link.DropNextStartupQueryReply = true;
+                Check(EndOfDayIoFailure(TryEod(sync, false, followingHour)) && link.PageTransfers(3) == 2,
+                    "a missing CRC response prevents a blind startup write");
                 link.FailNextStartupBegin = true;
-                Check(EndOfDayIoFailure(TryEod(sync, true, nextMorning)) &&
-                    AppConfig.LoadR02(profile).PaperLastEodDate == DayKey(evening), "a failed transfer before commit leaves the date eligible for retry");
-                Check(TryEod(sync, true, nextMorning).GetAwaiter().GetResult() && link.PageTransfers(3) == 2 &&
-                    !TryEod(sync, false, nextMorning.AddHours(5)).GetAwaiter().GetResult() && sync.Startup.Text == "继续向前",
-                    "lock or shutdown can settle before 18:30 and prevents a second timed write");
+                Check(EndOfDayIoFailure(TryEod(sync, false, followingHour)) && link.PageTransfers(3) == 2 &&
+                    TryEod(sync, false, followingHour).GetAwaiter().GetResult() && link.PageTransfers(3) == 3 && sync.Startup.Text == "继续向前",
+                    "a failed transfer leaves the same hour eligible for retry");
 
-                var lostAck = nextMorning.AddDays(1);
-                SetUsageDay(usage, lostAck);
+                var lostAck = followingHour.AddHours(1);
+                SetUsageDay(usage, lostAck, 560000);
+                config.Save();
                 link.DropNextStartupEndAck = true;
-                Check(EndOfDayIoFailure(TryEod(sync, true, lostAck)) && link.PageTransfers(3) == 3 &&
-                    AppConfig.LoadR02(profile).PaperLastEodDate == DayKey(nextMorning), "a lost END ACK leaves a durable pending commit");
+                Check(EndOfDayIoFailure(TryEod(sync, false, lostAck)) && link.PageTransfers(3) == 4 &&
+                    File.Exists(Path.Combine(Path.GetDirectoryName(config.ConfigPath), "paper-eod.bin")),
+                    "a lost END ACK leaves a durable copy of the candidate bitmap");
             }
             var reloaded = AppConfig.LoadR02(profile);
             using (var sync = new PaperSync(bridge, usage, null, reloaded, gemini))
             {
-                var lostAck = evening.AddDays(2).AddHours(-3.5);
-                Check(TryEod(sync, true, lostAck).GetAwaiter().GetResult() && link.PageTransfers(3) == 3 &&
-                    AppConfig.LoadR02(profile).PaperLastEodDate == DayKey(lostAck) &&
+                var lostAck = first.AddMinutes(5).AddHours(2);
+                Check(!TryEod(sync, false, lostAck).GetAwaiter().GetResult() && link.PageTransfers(3) == 4 &&
                     !TryEod(sync, true, lostAck.AddMinutes(1)).GetAwaiter().GetResult(),
                     "restart reconciles a lost commit ACK by reading the persisted bitmap CRC without erasing Flash again");
                 CheckStartupFollow(sync);
 
+                var midnight = LocalTime(first.LocalDateTime.Date.AddDays(1), 0);
+                Check(!TryEod(sync, false, midnight).GetAwaiter().GetResult() && link.PageTransfers(3) == 4,
+                    "a previous day's report is not treated as a confirmed zero at midnight");
+                SetUsageReport(usage, Report(midnight, new List<UsageActivityEvent>()));
+                Check(TryEod(sync, false, midnight).GetAwaiter().GetResult() && link.PageTransfers(3) == 5 &&
+                    !TryEod(sync, false, midnight.AddHours(1)).GetAwaiter().GetResult(),
+                    "a fresh scan can show zero usage for a new day and the next idle hour skips a write");
+
                 reloaded.PaperEodEnabled = false;
                 var manual = typeof(PaperSync).GetMethod("SyncEndOfDayAsync", BindingFlags.Instance | BindingFlags.NonPublic);
                 Func<string, bool> settle = signoff => ((Task<bool>)manual.Invoke(sync, new object[] { signoff })).GetAwaiter().GetResult();
-                Check(!settle("明日继续") && link.PageTransfers(3) == 3, "manual settlement requires actual local token usage");
                 var now = DateTimeOffset.Now;
                 string timestamp = now.ToString("o", CultureInfo.InvariantCulture);
                 File.AppendAllLines(manualLog, new[] {
@@ -985,12 +1068,9 @@ internal static class PaperHostTests
                     "{\"timestamp\":\"" + timestamp + "\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"," +
                         "\"info\":{\"total_token_usage\":{\"input_tokens\":1000,\"output_tokens\":800}}}}"
                 });
-                Check(settle("明日继续") && sync.Startup.Text == "明日继续" && link.PageTransfers(3) == 4 &&
-                    AppConfig.LoadR02(profile).PaperLastEodDate == DayKey(now) && settle("明日继续") && link.PageTransfers(3) == 4,
-                    "manual settlement works with auto disabled, persists the date, and skips an identical repeat");
-                reloaded.PaperEodEnabled = true;
-                Check(settle("继续向前") && link.PageTransfers(3) == 5 && !TryEod(sync, true, DateTimeOffset.Now).GetAwaiter().GetResult(),
-                    "an explicit new signoff can replace today's startup page and the automatic guard still holds");
+                Check(settle("明日继续") && sync.Startup.Text == "明日继续" && link.PageTransfers(3) == 6 &&
+                    settle("明日继续") && link.PageTransfers(3) == 6 && settle("继续向前") && link.PageTransfers(3) == 7,
+                    "manual sync works with hourly updates disabled and writes only changed pixels");
             }
         }
     }
@@ -1015,19 +1095,17 @@ internal static class PaperHostTests
         return bridge;
     }
 
-    private static string DayKey(DateTimeOffset now) { return now.LocalDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture); }
-
-    private static void SetUsageDay(LocalUsageService usage, DateTimeOffset now)
+    private static void SetUsageDay(LocalUsageService usage, DateTimeOffset now, long extra = 0)
     {
         var report = Report(now.AddSeconds(-1), new List<UsageActivityEvent>());
         var rows = new List<UsageRow>();
-        long[] input = { 400000, 300000, 720000, 990000, 990000 };
+        long[] input = { 400000 + extra, 300000, 720000, 990000, 990000 };
         long[] output = { 120000, 100000, 200000, 0, 0 };
         for (int i = 0; i < input.Length; i++)
         {
             var row = new UsageRow();
             var activity = i == 0 ? LocalTime(now.LocalDateTime.Date, 9) : i == 3 ? now.AddDays(-1) :
-                i == 4 ? now.AddMinutes(10) : LocalTime(now.LocalDateTime.Date, 15);
+                i == 4 ? LocalTime(now.LocalDateTime.Date, 23, 59) : LocalTime(now.LocalDateTime.Date, 15);
             Set(row, "LastActivity", activity);
             Set(row, "Day", activity.LocalDateTime.Date);
             Set(row, "SessionId", i < 2 ? "same-session" : "other-session");
@@ -1037,10 +1115,15 @@ internal static class PaperHostTests
         }
         Set(report, "Rows", rows.AsReadOnly());
         var hourly = new decimal[24];
-        hourly[9] = 520000;
+        hourly[9] = 520000 + extra;
         hourly[15] = 1320000;
         typeof(UsageReport).GetProperty("TodayHourlyTokens", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(report, Array.AsReadOnly(hourly), null);
+        SetUsageReport(usage, report);
+    }
+
+    private static void SetUsageReport(LocalUsageService usage, UsageReport report)
+    {
         typeof(LocalUsageService).GetField("report", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(usage, report);
     }
 
@@ -1106,9 +1189,12 @@ internal static class PaperHostTests
         private readonly uint[] pageCrcs = new uint[4];
         private bool displayFault;
         private int lastStatusState = -1;
+        private int startupQueries;
         public int LastStatusState { get { return Volatile.Read(ref lastStatusState); } }
+        public int StartupQueries { get { return Volatile.Read(ref startupQueries); } }
         public bool QuotaBeginFailed { get; private set; }
         public volatile bool FailNextStartupBegin;
+        public volatile bool DropNextStartupQueryReply;
         public volatile bool DropNextStartupEndAck;
 
         public SimulatedPaperLink(bool failFirstQuotaBegin = false, bool simulatePaperStatus = false)
@@ -1217,14 +1303,25 @@ internal static class PaperHostTests
             }
             else if (type == FrameCodec.MsgPaperStartupQuery)
             {
+                Interlocked.Increment(ref startupQueries);
+                if (DropNextStartupQueryReply)
+                {
+                    DropNextStartupQueryReply = false;
+                    return true;
+                }
                 byte[] record;
                 lock (completed) record = _startupRecord;
                 var receiver = FrameReceived;
-                if (receiver != null && record != null)
+                if (receiver != null)
                 {
-                    uint crc = PaperClient.Crc32(record.Take(5000).ToArray());
-                    receiver(FrameCodec.MsgPaperStartupText, BitConverter.GetBytes(crc)
-                        .Concat(record.Skip(5001).Take(record[5000])).ToArray());
+                    if (record == null)
+                        receiver(FrameCodec.MsgPaperStartupText, BitConverter.GetBytes(PaperClient.Crc32(PaperRender.Startup(null))));
+                    else
+                    {
+                        uint crc = PaperClient.Crc32(record.Take(5000).ToArray());
+                        receiver(FrameCodec.MsgPaperStartupText, BitConverter.GetBytes(crc)
+                            .Concat(record.Skip(5001).Take(record[5000])).ToArray());
+                    }
                 }
                 return true;
             }

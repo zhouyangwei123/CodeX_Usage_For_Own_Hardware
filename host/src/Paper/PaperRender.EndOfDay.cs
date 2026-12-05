@@ -16,11 +16,14 @@ namespace CodexToolsHost.Paper
         {
             string value = string.IsNullOrWhiteSpace(text) ? EndOfDaySummary.DefaultSignoff : text.Trim();
             if (Encoding.UTF8.GetByteCount(value) > StartupTextMaxBytes)
-                throw new ArgumentException("收工签名最多容纳 120 个 UTF-8 字节。", "text");
-            if (value.Any(character => char.IsControl(character) || !HasGlyph(character)))
-                throw new ArgumentException("收工签名含有圆体不支持的字符，请使用单行文字。", "text");
-            if (TextWidth(value) > SignoffWidth)
-                throw new ArgumentException("收工签名超出一行 172 像素的宽度。", "text");
+                throw new ArgumentException("统计页页脚最多容纳 120 个 UTF-8 字节。", "text");
+            if (!UseMediumSignoff(value))
+            {
+                if (value.Any(character => char.IsControl(character) || !HasGlyph(character)))
+                    throw new ArgumentException("统计页页脚含有字体不支持的字符，请使用单行文字。", "text");
+                if (TextWidth(value) > SignoffWidth)
+                    throw new ArgumentException("统计页页脚超出一行 172 像素的宽度。", "text");
+            }
             return value;
         }
 
@@ -81,95 +84,83 @@ namespace CodexToolsHost.Paper
 
         private static void DrawReceipt(Canvas page, EndOfDaySummary summary)
         {
-            for (int x = 8; x < 192; x++)
+            for (int x = 6; x < 194; x++)
             {
-                int tooth = Math.Min((x - 8) % 8, 7 - (x - 8) % 8);
-                page.Dot(x, 4 + tooth);
-                page.Dot(x, 195 - tooth);
+                int phase = (x - 6) % 6;
+                int tooth = Math.Min(phase, 5 - phase);
+                page.Dot(x, 4 - tooth);
+                page.Dot(x, 194 + tooth);
             }
-            for (int x = 8; x < 10; x++) page.Vertical(x, 4, 195);
-            for (int x = 190; x < 192; x++) page.Vertical(x, 4, 195);
-            CenterPixelText("CODING RECEIPT", 100, 11, page.Dot);
-            DashedRule(page, 25);
-            string[] labels = { "DATE", "TOTAL", "IN/OUT", "SESSIONS", "CDX / AGY" };
-            string[] values = {
-                Time(summary.Date, "yyyy-MM-dd"), Compact(summary.TodayTotalTokens, 2) + " TOK",
-                Compact(summary.TodayInputTokens, 2) + " / " + Compact(summary.TodayOutputTokens, 2),
-                summary.SessionCount.ToString(Invariant) + (summary.PeakHour < 0 ? "" : " (PEAK " + PeakText(summary) + "H)"),
-                QuotaText(summary.Codex7dPercent) + " / " + QuotaText(summary.Antigravity7dPercent)
-            };
-            for (int i = 0; i < labels.Length; i++)
-            {
-                int y = 33 + i * 16;
-                PaperPixelFont.Draw(labels[i], 15, y, 1, page.Dot);
-                RightPixelText(page, values[i], 185, y);
-            }
-            DashedRule(page, 115);
-            DrawRhythm(page, summary.HourlyTokens24, 14, 9, 152, 28);
-            PaperPixelIcons.StampFrame(126, 121, 59, 41, page.Dot);
-            CenterText(page, ReceiptStamp(summary), 155, 127);
-            CenterPixelText("STAMP", 155, 146, page.Dot);
-            CenterText(page, summary.SignoffText, 100, 171);
+            for (int x = 6; x < 8; x++) page.Vertical(x, 4, 194);
+            for (int x = 192; x < 194; x++) page.Vertical(x, 4, 194);
+            DrawReceiptRow(page, "STATS", Time(summary.Date, "MM/dd"), 8);
+            DashedRule(page, 23);
+            PaperPixelFont.DrawMedium("TOTAL", 14, 31, page.Dot);
+            RightPixelText(page, CompactUsage(summary.TodayTotalTokens, 2), 186, 29, 2);
+            DrawReceiptRow(page, "IN/OUT", CompactUsage(summary.TodayInputTokens, 2) + "/" +
+                CompactUsage(summary.TodayOutputTokens, 2), 52);
+            DrawReceiptRow(page, "SES/PK", summary.SessionCount.ToString(Invariant) + " / " + PeakText(summary), 71);
+            DrawReceiptRow(page, "CDX/AGY", QuotaText(summary.Codex7dPercent) + " / " +
+                QuotaText(summary.Antigravity7dPercent), 90);
+            DashedRule(page, 109);
+            DrawRhythm(page, summary.HourlyTokens24, 138, 22);
+            DashedRule(page, 158);
+            DrawSignoff(page, summary.SignoffText, 170, false);
         }
 
-        private static string ReceiptStamp(EndOfDaySummary summary)
+        private static void DrawReceiptRow(Canvas page, string label, string value, int y)
         {
-            if (summary.PeakHour >= 22 || (summary.PeakHour >= 0 && summary.PeakHour < 5)) return "夜猫";
-            decimal total = summary.TodayTotalTokens;
-            if (total >= 3000000) return "爆肝";
-            if (total >= 1000000) return "高产";
-            if (total >= 300000) return "专注";
-            if (total >= 50000) return "稳健";
-            return "轻码";
+            PaperPixelFont.DrawMedium(label, 14, y, page.Dot);
+            RightMediumText(page, value, 186, y);
         }
 
         private static void DrawDaily(Canvas page, EndOfDaySummary summary)
         {
-            page.Text("今日收工", 12, 11);
-            PaperPixelFont.Draw(Time(summary.Date, "MM/dd"), 82, 15, 1, page.Dot);
+            page.Text("今日统计", 12, 11);
+            PaperPixelFont.DrawMedium(Time(summary.Date, "MM/dd"), 90, 13, page.Dot);
             PaperPixelIcons.CrescentAndStars(168, 9, page.Dot);
             StudioRule(page, 36);
             StudioRule(page, 37);
-            string total = Compact(summary.TodayTotalTokens, 2);
-            int width = page.Number(total, 12, 43, 132, 28);
-            PaperPixelFont.Draw("TOKENS", 21 + width, 59, 1, page.Dot);
-            int x = DrawMetric(page, "入", Compact(summary.TodayInputTokens, 2), 12, 77);
-            DrawMetric(page, "出", Compact(summary.TodayOutputTokens, 2), x + 11, 77);
-            DrawRhythm(page, summary.HourlyTokens24, 18, 14, 126, 27);
-            string sessions = "会话" + Compact(summary.SessionCount, 2) + "次";
-            page.Text(sessions, 12, 140);
-            page.RightText("峰值" + (summary.PeakHour < 0 ? "--" : PeakText(summary) + "时"), 188, 140);
-            CenterPixelText("CDX " + QuotaText(summary.Codex7dPercent) + " AGY " + QuotaText(summary.Antigravity7dPercent),
-                100, 159, page.Dot);
-            FillCapsule(page, 8, 172, 184, 22);
-            CenterText(page, summary.SignoffText, 100, 175, true);
+            page.Number(CompactUsage(summary.TodayTotalTokens, 2), 12, 43, 121, 28);
+            RightMediumText(page, "TOKENS", 188, 57);
+            DrawDailyMetric(page, "入", CompactUsage(summary.TodayInputTokens, 2), 12, 77);
+            DrawDailyMetric(page, "出", CompactUsage(summary.TodayOutputTokens, 2), 104, 77);
+            DrawRhythm(page, summary.HourlyTokens24, 126, 27);
+            DrawDailyMetric(page, "会话", CompactUsage(summary.SessionCount, 2), 12, 140);
+            DrawDailyMetric(page, "峰值", PeakText(summary), 104, 140);
+            CenterMediumText("CDX " + QuotaText(summary.Codex7dPercent) + "   AGY " + QuotaText(summary.Antigravity7dPercent),
+                100, 158, page.Dot);
+            FillCapsule(page, 8, 174, 184, 22);
+            DrawSignoff(page, summary.SignoffText, 178, true);
         }
 
-        private static void DrawRhythm(Canvas page, long[] hourly, int x, int step, int baseline, int height)
+        private static void DrawRhythm(Canvas page, long[] hourly, int baseline, int height)
         {
+            const int barLeft = 17, barWidth = 11, step = 14;
             long max = hourly.Skip(9).Take(12).Max();
             for (int i = 0; i < 12; i++)
             {
                 long tokens = hourly[i + 9];
                 if (tokens == 0) continue;
                 int bar = Math.Max(1, (int)Math.Round(height * (decimal)tokens / max));
-                FillTone(page, x + i * step, baseline - bar, 7, bar, 4);
+                FillTone(page, barLeft + i * step, baseline - bar, barWidth, bar, 4);
             }
-            int right = x + 11 * step + 7;
-            page.Rule(x, right - 1, baseline);
-            PaperPixelFont.Draw("09", x, baseline + 3, 1, page.Dot);
-            CenterPixelText("15", x + 6 * step + 3, baseline + 3, page.Dot);
-            RightPixelText(page, "20", right, baseline + 3);
+            page.Rule(14, 185, baseline);
+            PaperPixelFont.Draw("09", barLeft, baseline + 3, 1, page.Dot);
+            PaperPixelFont.Draw("15", barLeft + 6 * step, baseline + 3, 1, page.Dot);
+            PaperPixelFont.Draw("20", barLeft + 11 * step, baseline + 3, 1, page.Dot);
         }
 
-        private static int DrawMetric(Canvas page, string label, string value, int x, int y)
+        private static void DrawDailyMetric(Canvas page, string label, string value, int x, int y)
         {
             page.Text(label, x, y);
-            PaperPixelFont.Draw(value, x + 18, y + 4, 1, page.Dot);
-            return x + 18 + PaperPixelFont.Measure(value, 1);
+            PaperPixelFont.DrawMedium(value, x + TextWidth(label) + 2, y + 2, page.Dot);
         }
 
-        private static string PeakText(EndOfDaySummary summary) { return summary.PeakHour.ToString("00", Invariant); }
+        private static string PeakText(EndOfDaySummary summary)
+        {
+            return summary.PeakHour < 0 ? "--" : summary.PeakHour.ToString("00", Invariant) + "H";
+        }
 
         private static string QuotaText(int? percent)
         {
@@ -178,14 +169,18 @@ namespace CodexToolsHost.Paper
 
         private static int TextWidth(string text) { return text.Sum(character => GlyphFor(character).Width); }
 
-        private static void CenterText(Canvas page, string text, int center, int y, bool white = false)
+        private static bool UseMediumSignoff(string text)
         {
-            page.Text(text, center - TextWidth(text) / 2, y, white: white);
+            // Round16 also preserves existing footers that fit only in the older font.
+            return text.All(PaperPixelFont.HasMediumGlyph) && PaperPixelFont.MeasureMedium(text) <= SignoffWidth;
         }
 
-        private static void CenterPixelText(string text, int center, int y, Action<int, int> pixel)
+        private static void DrawSignoff(Canvas page, string text, int y, bool white)
         {
-            PaperPixelFont.Draw(text, center - PaperPixelFont.Measure(text, 1) / 2, y, 1, pixel);
+            if (UseMediumSignoff(text))
+                CenterMediumText(text, 100, y, white ? (Action<int, int>)page.WhiteDot : page.Dot);
+            else
+                page.Text(text, 100 - TextWidth(text) / 2, y - 2, white: white);
         }
     }
 }

@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -29,20 +28,21 @@ namespace CodexToolsHost.UI
             Text = "显示额度重置时刻", Margin = new Padding(0, 8, 0, 0) };
         private readonly Button _send = new Button();
         private readonly Button _preset = new Button { Text = "恢复预设文字" };
-        private readonly CheckBox _eodEnabled = new CheckBox { Name = "paperEodEnabled", Text = "自动结算", AutoSize = true };
+        private readonly CheckBox _eodEnabled = new CheckBox { Name = "paperEodEnabled", Text = "每小时自动更新", AutoSize = true };
         private readonly ComboBox _eodStyle = Choice("paperEodStyle", 132);
-        private readonly DateTimePicker _eodTime = new DateTimePicker { Name = "paperEodTriggerTime", Format = DateTimePickerFormat.Custom,
-            CustomFormat = "HH:mm", ShowUpDown = true, Width = 86 };
         private readonly CheckBox _eodOnLock = new CheckBox { Name = "paperEodOnLockOrShutdown", AutoSize = true,
-            Text = "锁屏、关机或注销时提前结算" };
+            Text = "锁屏或关机时同步" };
         private readonly TextBox _eodSignoff = new TextBox { Name = "paperEodSignoff", Dock = DockStyle.Fill, MaxLength = 240 };
-        private readonly Button _settle = new Button { Name = "paperEodSettle", Text = "立即结算并同步启动页" };
+        private readonly Button _settle = new Button { Name = "paperEodSettle", Text = "立即同步统计启动页" };
+        private readonly TextBox _qrPhone = new TextBox { Name = "paperQrPhone", Width = 172, MaxLength = AppConfig.PaperQrPhoneMaxLength };
         private readonly TableLayoutPanel _arrangement = Section();
+        private readonly TableLayoutPanel _qrEditor = Fields();
         private readonly TableLayoutPanel _textEditor = Section();
         private readonly TableLayoutPanel _eodEditor = Section();
         private readonly Label _editorTitle = new Label { Font = PaperUiStyle.SectionFont, AutoSize = true };
         private readonly Label _editorHint = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Timer _timer = new Timer { Interval = 1000 };
+        private readonly Timer _qrSyncTimer = new Timer { Interval = 350 };
         private bool _working, _loadingStartup, _startupDirty;
         private PaperStartupState _lastStartupRead;
         private byte[] _previewPixels;
@@ -79,6 +79,9 @@ namespace CodexToolsHost.UI
             BuildTextEditor();
             BuildEndOfDayEditor();
             editors.Controls.Add(_arrangement);
+            _qrEditor.Margin = new Padding(0, 8, 0, 0);
+            AddField(_qrEditor, "二维码手机号", _qrPhone, 0);
+            editors.Controls.Add(_qrEditor);
             editors.Controls.Add(_textEditor);
             editors.Controls.Add(_eodEditor);
             layout.Controls.Add(editors, 1, 1);
@@ -95,9 +98,16 @@ namespace CodexToolsHost.UI
             var savedNote = sync == null ? null : sync.Note;
             _note.Text = savedNote == null ? "" : savedNote.Text;
             _startup.Text = EditorText(PaperRender.DefaultStartupText);
+            _qrPhone.Text = config.PaperQrPhone;
+            _qrPhone.TextChanged += delegate { UpdateQrPhone(); };
+            _qrSyncTimer.Tick += delegate
+            {
+                _qrSyncTimer.Stop();
+                if (_sync != null) _sync.QueueQrUpdate();
+            };
             for (byte slot = 0; slot < PaperSlots.Count; slot++) _page.Items.Add(SlotLabel(slot));
             _page.Items.Add("启动页 · 自定义文字");
-            _page.Items.Add("启动页 · 下班结算");
+            _page.Items.Add("启动页 · 统计页");
             UpdateNotePreviewChoice();
             _page.SelectedIndexChanged += delegate { ShowSelectedPage(); };
             _showQuotaReset.CheckedChanged += delegate
@@ -140,6 +150,8 @@ namespace CodexToolsHost.UI
         private bool PreviewingSlot { get { return _page.SelectedIndex >= 0 && _page.SelectedIndex < PaperSlots.Count; } }
         private bool EditingNote { get { return _page.SelectedIndex == UnassignedNotePreview || PreviewingSlot &&
             PaperSlots.Resolve(_config, (byte)_page.SelectedIndex) == PaperSlotContent.Note; } }
+        private bool EditingQr { get { return PreviewingSlot &&
+            PaperSlots.Resolve(_config, (byte)_page.SelectedIndex) == PaperSlotContent.WeChatQr; } }
 
         internal void FocusStartupOrReceiptEditor()
         {
@@ -200,28 +212,21 @@ namespace CodexToolsHost.UI
 
         private void BuildEndOfDayEditor()
         {
-            _eodEditor.Controls.Add(SectionTitle("下班结算启动页"));
+            _eodEditor.Controls.Add(SectionTitle("统计启动页"));
             _eodEnabled.Checked = _config.PaperEodEnabled;
             _eodOnLock.Checked = _config.PaperEodOnLockOrShutdown;
             _eodStyle.Items.AddRange(new object[] { "工位小票", "极简日报" });
             _eodStyle.SelectedIndex = _config.PaperEodStyle == "daily" ? 1 : 0;
-            _eodTime.Value = DateTime.Today.Add(AppConfig.PaperEodTime(_config.PaperEodTriggerTime));
             _eodSignoff.Text = _config.PaperEodSignoff;
             _eodEditor.Controls.Add(_eodEnabled);
             var fields = Fields();
             AddField(fields, "风格", _eodStyle, 0);
-            AddField(fields, "结算时间", _eodTime, 1);
-            AddField(fields, "收工签名", _eodSignoff, 2);
+            AddField(fields, "页脚文字", _eodSignoff, 1);
             _eodEditor.Controls.Add(fields);
             _eodEditor.Controls.Add(_eodOnLock);
             _eodEditor.Controls.Add(Actions(_settle));
             _eodEnabled.CheckedChanged += delegate { _config.PaperEodEnabled = _eodEnabled.Checked; SaveConfig(); };
             _eodOnLock.CheckedChanged += delegate { _config.PaperEodOnLockOrShutdown = _eodOnLock.Checked; SaveConfig(); };
-            _eodTime.ValueChanged += delegate
-            {
-                _config.PaperEodTriggerTime = _eodTime.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
-                SaveConfig();
-            };
             _eodStyle.SelectedIndexChanged += delegate
             {
                 _config.PaperEodStyle = _eodStyle.SelectedIndex == 1 ? "daily" : "receipt";
@@ -247,12 +252,34 @@ namespace CodexToolsHost.UI
 
         private string SlotLabel(byte slot) { return "槽位 " + slot + " · " + PaperSlots.Label(PaperSlots.Resolve(_config, slot)); }
 
+        private void UpdateQrPhone()
+        {
+            string text = _qrPhone.Text;
+            string filtered = AppConfig.FilterPaperQrPhone(text);
+            if (text != filtered)
+            {
+                int caret = AppConfig.FilterPaperQrPhone(text.Substring(0, _qrPhone.SelectionStart)).Length;
+                _qrPhone.Text = filtered;
+                _qrPhone.SelectionStart = caret;
+                return;
+            }
+
+            string phone = filtered.Trim();
+            if (_config.PaperQrPhone == phone) return;
+            _config.PaperQrPhone = phone;
+            UpdatePreview(true);
+            SaveConfig();
+            _qrSyncTimer.Stop();
+            _qrSyncTimer.Start();
+        }
+
         private void ShowSelectedPage()
         {
             if (_page.SelectedIndex < 0) return;
             _arrangement.Visible = PreviewingSlot;
             _showQuotaReset.Visible = PreviewingSlot && PaperSlots.Resolve(_config, (byte)_page.SelectedIndex) == PaperSlotContent.QuotaDual;
             _textEditor.Visible = EditingNote || EditingStartup;
+            _qrEditor.Visible = EditingQr;
             _note.Visible = EditingNote;
             _startup.Visible = _preset.Visible = EditingStartup;
             _eodEditor.Visible = EditingEndOfDay;
@@ -312,9 +339,9 @@ namespace CodexToolsHost.UI
         private async Task SettleAsync()
         {
             if (_working || _sync == null || !_sync.IsStartupReady || !UpdatePreview(true, strictSignoff: true)) return;
-            await RunActionAsync("正在结算并同步启动页…", async delegate
+            await RunActionAsync("正在同步统计启动页…", async delegate
             {
-                return await _sync.SyncEndOfDayAsync(_eodSignoff.Text) ? "结算启动页已保存到设备。" : "今日没有可结算的 Token 用量。";
+                return await _sync.SyncEndOfDayAsync(_eodSignoff.Text) ? "统计启动页已同步。" : "今日暂无可同步的 Token 统计数据。";
             });
         }
 
@@ -363,7 +390,7 @@ namespace CodexToolsHost.UI
                 }
                 else if (_sync != null) pixels = _sync.Render((byte)_page.SelectedIndex, null, now);
                 else pixels = PaperSlots.Render(PaperSlots.Resolve(_config, (byte)_page.SelectedIndex),
-                    null, null, null, null, now, _config.PaperShowQuotaReset, _config.PaperEodSignoff);
+                    null, null, null, null, now, _config.PaperShowQuotaReset, _config.PaperEodSignoff, _config.PaperQrPhone);
 
                 if (_previewPixels == null || !_previewPixels.SequenceEqual(pixels))
                 {
@@ -459,6 +486,7 @@ namespace CodexToolsHost.UI
             if (disposing)
             {
                 _timer.Dispose();
+                _qrSyncTimer.Dispose();
                 if (_preview.Image != null) _preview.Image.Dispose();
             }
             base.Dispose(disposing);

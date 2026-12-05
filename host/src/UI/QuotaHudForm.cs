@@ -774,7 +774,7 @@ namespace CodexToolsHost.UI
             {
                 var note = _paper.Note;
                 frame = note == null ? null : note.Frame;
-                message = note == null ? "还没有桌面便签\n双击查看结算" : null;
+                message = note == null ? "还没有桌面便签\n双击查看统计" : null;
             }
             if (_paperFrame == frame && _paperMessage == message) return false;
             _paperFrame = frame;
