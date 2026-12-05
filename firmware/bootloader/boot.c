@@ -25,20 +25,31 @@ __attribute__((naked, noreturn)) static void jump_vector(uint32_t address)
   );
 }
 
+/* Sample the active-low recovery key twice, then release its GPIO. */
 static int recovery_key(void)
 {
-  RCC->AHB2ENR |= RCC_AHB2ENR_GPIOCEN;
+#ifdef NMT_R02
+  GPIO_TypeDef *const port = GPIOA;
+  const uint32_t clock = RCC_AHB2ENR_GPIOAEN;
+  const unsigned pin = 0u;
+#else
+  GPIO_TypeDef *const port = GPIOC;
+  const uint32_t clock = RCC_AHB2ENR_GPIOCEN;
+  const unsigned pin = 3u;
+#endif
+  const unsigned shift = 2u * pin;
+  RCC->AHB2ENR |= clock;
   (void)RCC->AHB2ENR;
-  GPIOC->MODER &= ~(3u << 6); /* KEY1: PC3 active low */
-  GPIOC->PUPDR = (GPIOC->PUPDR & ~(3u << 6)) | (1u << 6);
+  port->MODER &= ~(3u << shift);
+  port->PUPDR = (port->PUPDR & ~(3u << shift)) | (1u << shift);
   /* Two stable samples at the reset HSI clock; no HAL/SysTick dependencies. */
   for (volatile unsigned i = 0; i < 16000u; i++) __NOP();
-  int pressed = !(GPIOC->IDR & GPIO_IDR_ID3);
+  int pressed = !(port->IDR & (1u << pin));
   for (volatile unsigned i = 0; i < 160000u; i++) __NOP();
-  pressed = pressed && !(GPIOC->IDR & GPIO_IDR_ID3);
-  GPIOC->PUPDR &= ~(3u << 6);
-  GPIOC->MODER |= 3u << 6;
-  RCC->AHB2ENR &= ~RCC_AHB2ENR_GPIOCEN;
+  pressed = pressed && !(port->IDR & (1u << pin));
+  port->PUPDR &= ~(3u << shift);
+  port->MODER |= 3u << shift;
+  RCC->AHB2ENR &= ~clock;
   return pressed;
 }
 
@@ -61,7 +72,7 @@ int main(void)
   /* Avoid invalid Flash reads on another chip/geometry. The installer checks
      the same identity before it writes anything. */
   if ((DBGMCU->IDCODE & 0xFFFu) != 0x469u ||
-      *(const uint16_t *)FLASHSIZE_BASE != 128u)
+      *(const uint16_t *)FLASHSIZE_BASE != NMT_FLASH_KIB)
     recover = 1;
   if (!recover)
     recover = !nmt_image_valid((const uint8_t *)NMT_APP_BASE,

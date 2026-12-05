@@ -5,13 +5,13 @@ APP = 0x08002000
 LIMIT = 0x08010000
 HEADER = 0x200
 TARGET = 0x04690080
-def seal(raw, base, capacity, magic):
+def seal(raw, base, capacity, magic, target=TARGET):
     image = bytearray(raw)
     if len(image) < 0x400 or len(image) > capacity:
         raise ValueError("Image does not fit its partition")
     image.extend(b"\xff" * (-len(image) % 8))
     fields = list(struct.unpack_from("<8I", image, HEADER))
-    if fields[0:3] != [magic, 1, base] or fields[6:] != [TARGET, 0]:
+    if fields[0:3] != [magic, 1, base] or fields[6:] != [target, 0]:
         raise ValueError("Unexpected compiler image header")
     stack, entry = struct.unpack_from("<II", image)
     if not (0x20000000 < stack <= 0x2001FFF8 and stack % 8 == 0 and

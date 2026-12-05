@@ -1,0 +1,47 @@
+param([string]$FirmwareDirectory, [switch]$FirmwareOnly)
+$ErrorActionPreference = 'Stop'
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+if (-not $FirmwareOnly) {
+    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.8' }
+    $FirmwareDirectory = (Resolve-Path -LiteralPath $FirmwareDirectory).Path
+}
+$out = Join-Path $repo 'artifacts\r02-tests'
+New-Item -ItemType Directory -Path $out -Force | Out-Null
+
+$inc = Join-Path $repo 'firmware\STM32G474\Core\Inc'
+$paper = Join-Path $repo 'firmware\R02'
+& gcc -std=c11 -Wextra -Wall -Werror -DNMT_R02 "-I$inc" "$PSScriptRoot\image_profile.c" -o "$out\image-profile.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 image profile compilation failed' }
+& "$out\image-profile.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 image profile failed' }
+& gcc -std=c11 -Wextra -Wall -Werror "-I$inc" "-I$paper" "$PSScriptRoot\pages_test.c" "$paper\pages.c" -o "$out\firmware-pages.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware page tests compilation failed' }
+$bootBitmap = Join-Path $out 'firmware-startup-default.bin'
+& "$out\firmware-pages.exe" $bootBitmap
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware page tests failed' }
+
+$journalSources = @("$PSScriptRoot\flash_journal_test.c", "$paper\memo.c", "$paper\pages.c")
+& gcc -std=c11 -Wextra -Wall -Werror "-I$PSScriptRoot\native_flash" "-I$inc" "-I$paper" $journalSources -o "$out\firmware-journal.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 flash journal tests compilation failed' }
+& "$out\firmware-journal.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 flash journal tests failed' }
+
+& gcc -std=c11 -Wextra -Wall -Werror "-I$paper" "$PSScriptRoot\led_test.c" "$paper\led.c" -o "$out\led-test.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 LED test compilation failed' }
+& "$out\led-test.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 LED tests failed' }
+if ($FirmwareOnly) { return }
+
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+Copy-Item -LiteralPath "$repo\host\release\CodexToolsHost.exe" -Destination "$out\CodexToolsHost.exe" -Force
+foreach ($case in @('UsbRecoveryTests', 'PaperHostTests', 'PaperUiTest')) {
+    $fixtures = @()
+    if ($case -eq 'PaperHostTests') { $fixtures += Join-Path $repo 'host\src\Tests\FakeSources.cs' }
+    & $csc /nologo /warnaserror+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
+        "/r:$out\CodexToolsHost.exe" "/out:$out\$case.exe" "$PSScriptRoot\$case.cs" $fixtures
+    if ($LASTEXITCODE -ne 0) { throw "$case compilation failed" }
+    if ($case -eq 'UsbRecoveryTests') { & "$out\$case.exe" $FirmwareDirectory "$out\backups" }
+    elseif ($case -eq 'PaperHostTests') { & "$out\$case.exe" "$out\previews" $bootBitmap }
+    else { & "$out\$case.exe" "$out\previews" }
+    if ($LASTEXITCODE -ne 0) { throw "$case failed" }
+}

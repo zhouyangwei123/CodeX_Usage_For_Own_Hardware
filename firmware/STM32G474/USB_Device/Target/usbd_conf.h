@@ -75,7 +75,12 @@
 /*---------- -----------*/
 #define USBD_LPM_ENABLED     1U
 /*---------- -----------*/
+#ifdef NMT_R02
+#define USBD_SELF_POWERED     0U
+#define USBD_MAX_POWER        0xFAU
+#else
 #define USBD_SELF_POWERED     1U
+#endif
 
 /****************************************/
 /* #define for FS and HS identification */

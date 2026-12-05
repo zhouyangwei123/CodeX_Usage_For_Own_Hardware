@@ -31,6 +31,11 @@
 #define MSG_ENTER_DFU    0x0C   /* exact 8-byte token NMTDFU01, then clean reset */
 #define MSG_OLED_USAGE   0x0D   /* Local one-hour token activity, schema 1. */
 #define MSG_ACCOUNT_USAGE 0x0E  /* Account daily usage, schema 1. */
+#define MSG_PAPER_BEGIN  0x20
+#define MSG_PAPER_DATA   0x21
+#define MSG_PAPER_END    0x22
+#define MSG_PAPER_QUERY  0x23
+#define MSG_PAPER_STARTUP_QUERY 0x24
 
 /* 设备 -> 主机 */
 #define MSG_INFO         0x81
@@ -38,6 +43,8 @@
 #define MSG_EVT_ENCODER  0x83
 #define MSG_ACK          0x84
 #define MSG_PONG         0x85
+#define MSG_PAPER_STATUS 0x86
+#define MSG_PAPER_STARTUP_TEXT 0x87
 
 void protocol_init(void);
 void protocol_rx_byte(uint8_t b);
