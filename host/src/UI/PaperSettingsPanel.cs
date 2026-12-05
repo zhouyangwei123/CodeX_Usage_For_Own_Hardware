@@ -31,6 +31,8 @@ namespace CodexToolsHost.UI
             Text = "显示额度重置时刻", Margin = new Padding(0, 8, 0, 0) };
         private readonly Button _send = new Button();
         private readonly Button _preset = new Button { Text = "恢复预设文字" };
+        private readonly ComboBox _imageMode = Choice("paperImageMode", 222);
+        private readonly Button _chooseImage = new Button { Name = "paperChooseImage", Text = "选择图片并同步…" };
         private readonly CheckBox _eodEnabled = new CheckBox { Name = "paperEodEnabled", Text = "自动结算", AutoSize = true };
         private readonly ComboBox _eodStyle = Choice("paperEodStyle", 132);
         private readonly DateTimePicker _eodTime = new DateTimePicker { Name = "paperEodTriggerTime", Format = DateTimePickerFormat.Custom,
@@ -47,6 +49,7 @@ namespace CodexToolsHost.UI
         private readonly Button _copyHttpExample = new Button { Name = "paperHttpCopyExample", Text = "复制 curl 示例" };
         private readonly TableLayoutPanel _arrangement = Section();
         private readonly TableLayoutPanel _textEditor = Section();
+        private readonly TableLayoutPanel _imageEditor = Section();
         private readonly TableLayoutPanel _eodEditor = Section();
         private readonly Label _editorTitle = new Label { Font = PaperUiStyle.SectionFont, AutoSize = true };
         private readonly Label _editorHint = new Label { AutoSize = true, Dock = DockStyle.Fill };
@@ -63,7 +66,7 @@ namespace CodexToolsHost.UI
             Dock = DockStyle.Fill;
             Padding = new Padding(24, 18, 24, 16);
             AutoScroll = true;
-            foreach (Button button in new[] { _send, _preset, _refresh, _settle }) PaperUiStyle.FitAction(button);
+            foreach (Button button in new[] { _send, _preset, _chooseImage, _refresh, _settle }) PaperUiStyle.FitAction(button);
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 222));
@@ -86,9 +89,11 @@ namespace CodexToolsHost.UI
             var editors = Section();
             BuildArrangement();
             BuildTextEditor();
+            BuildImageEditor();
             BuildEndOfDayEditor();
             editors.Controls.Add(_arrangement);
             editors.Controls.Add(_textEditor);
+            editors.Controls.Add(_imageEditor);
             editors.Controls.Add(_eodEditor);
             editors.Controls.Add(BuildHttpSection());
             layout.Controls.Add(editors, 1, 1);
@@ -126,7 +131,9 @@ namespace CodexToolsHost.UI
             _preset.Click += delegate { _startup.Text = EditorText(PaperRender.DefaultStartupText); };
             _refresh.Click += async delegate { await RefreshPagesAsync(); };
             _send.Click += async delegate { await SavePageAsync(); };
+            _chooseImage.Click += async delegate { await ChooseImageAsync(); };
             _settle.Click += async delegate { await SettleAsync(); };
+            if (_sync != null) _sync.FixedImageChanged += OnFixedImageChanged;
             _timer.Tick += delegate
             {
                 if (!Visible) return;
@@ -211,6 +218,8 @@ namespace CodexToolsHost.UI
         private bool PreviewingSlot { get { return _page.SelectedIndex >= 0 && _page.SelectedIndex < PaperSlots.Count; } }
         private bool EditingNote { get { return _page.SelectedIndex == UnassignedNotePreview || PreviewingSlot &&
             PaperSlots.Resolve(_config, (byte)_page.SelectedIndex) == PaperSlotContent.Note; } }
+        private bool EditingImage { get { return PreviewingSlot &&
+            PaperSlots.Resolve(_config, (byte)_page.SelectedIndex) == PaperSlotContent.Image; } }
 
         internal void FocusNoteEditor()
         {
@@ -261,6 +270,17 @@ namespace CodexToolsHost.UI
             input.Controls.Add(_startup);
             _textEditor.Controls.Add(input);
             _textEditor.Controls.Add(Actions(_send, _preset));
+        }
+
+        private void BuildImageEditor()
+        {
+            _imageEditor.Margin = new Padding(0, 8, 0, 0);
+            _imageMode.AccessibleName = "图片处理模式";
+            _imageMode.Items.AddRange(new object[] { "二维码自动裁剪（推荐）", "普通图片抖动" });
+            var saved = _sync == null ? null : _sync.FixedImage;
+            _imageMode.SelectedIndex = saved != null && saved.Mode == PaperGraphics.PhotoMode ? 1 : 0;
+            _imageEditor.Controls.Add(_imageMode);
+            _imageEditor.Controls.Add(Actions(_chooseImage));
         }
 
         private void BuildEndOfDayEditor()
@@ -320,6 +340,7 @@ namespace CodexToolsHost.UI
             _textEditor.Visible = EditingNote || EditingStartup;
             _note.Visible = EditingNote;
             _startup.Visible = _preset.Visible = EditingStartup;
+            _imageEditor.Visible = EditingImage;
             _eodEditor.Visible = EditingEndOfDay;
             _send.Text = EditingStartup ? "同步启动页" : _page.SelectedIndex == UnassignedNotePreview ? "保存便签" : "同步便签";
             _editorTitle.Text = EditingStartup ? "自定义启动页" : "便签";
@@ -372,6 +393,47 @@ namespace CodexToolsHost.UI
                 if (localOnly) return cached ? "便签已保存到桌面。" : "无法写入桌面缓存。";
                 return cached ? "便签已同步到设备并保存到桌面。" : "便签已同步到设备。写入桌面缓存失败。";
             });
+        }
+
+        private async Task ChooseImageAsync()
+        {
+            if (_working || _sync == null || !EditingImage) return;
+            using (var dialog = new OpenFileDialog { Title = "选择固定图片或二维码",
+                Filter = "图片 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp", RestoreDirectory = true })
+            {
+                if (dialog.ShowDialog(this) == DialogResult.OK) await ImportImageAsync(dialog.FileName);
+            }
+        }
+
+        private Task ImportImageAsync(string path)
+        {
+            string mode = _imageMode.SelectedIndex == 0 ? PaperGraphics.QrMode : PaperGraphics.PhotoMode;
+            return RunActionAsync("正在导入图片…", async delegate
+            {
+                bool sent = await Task.Run(async delegate
+                {
+                    byte[] source;
+                    using (var file = File.OpenRead(path))
+                    using (var reader = new BinaryReader(file))
+                    {
+                        if (file.Length > PaperGraphics.MaxImageBytes)
+                            throw new ArgumentException("图片大小须在 1 字节至 2 MB 之间。");
+                        source = reader.ReadBytes((int)file.Length);
+                    }
+                    return await _sync.SyncFixedImageAsync(source, mode).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+                return sent ? "图片已保存并同步到墨水屏。" : "图片已保存在本机。";
+            });
+        }
+
+        private void OnFixedImageChanged()
+        {
+            if (!IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(new Action(delegate { if (!IsDisposed && EditingImage) UpdatePreview(false); }));
+            }
+            catch (InvalidOperationException) { /* The panel handle was destroyed during sync. */ }
         }
 
         private async Task SettleAsync()
@@ -451,6 +513,8 @@ namespace CodexToolsHost.UI
             _send.Enabled = !_working && (EditingStartup ? startupReady : ready || _sync != null && _page.SelectedIndex == UnassignedNotePreview);
             _settle.Enabled = startupReady && !_working;
             _preset.Enabled = !_working;
+            _chooseImage.Enabled = _sync != null && !_working;
+            _imageMode.Enabled = !_working;
             _arrangement.Enabled = !_working;
             _startup.ReadOnly = _note.ReadOnly = _working;
             _eodSignoff.ReadOnly = _working;
@@ -523,6 +587,7 @@ namespace CodexToolsHost.UI
         {
             if (disposing)
             {
+                if (_sync != null) _sync.FixedImageChanged -= OnFixedImageChanged;
                 _timer.Dispose();
                 if (_preview.Image != null) _preview.Image.Dispose();
             }

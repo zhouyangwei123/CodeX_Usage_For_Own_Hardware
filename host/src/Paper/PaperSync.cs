@@ -26,7 +26,9 @@ namespace CodexToolsHost.Paper
         private readonly object _gate = new object();
         private readonly PaperScheduler _scheduler;
         private readonly SemaphoreSlim _noteWrite = new SemaphoreSlim(1);
+        private readonly SemaphoreSlim _imageWrite = new SemaphoreSlim(1);
         private readonly string _notePath;
+        private readonly string _imagePath;
         private Task _refresh;
         private R02DeviceInfo _refreshIdentity;
         private R02DeviceInfo _awaitingFirstQuota;
@@ -35,6 +37,7 @@ namespace CodexToolsHost.Paper
         private volatile bool _disposed;
         private DateTimeOffset? _lastStatisticsSync;
         private PaperNoteCache _note;
+        private PaperImageCache _fixedImage;
         private bool _savingNote;
         private PaperStartupState _startupSnapshot;
         private PaperFrame _startupFrame;
@@ -60,8 +63,12 @@ namespace CodexToolsHost.Paper
             _antigravity = antigravity;
             _scheduler = new PaperScheduler(bridge.Paper, CurrentIdentity, debounceMs, cooldownMs);
             if (!string.IsNullOrEmpty(profileDirectory))
+            {
                 _notePath = Path.Combine(profileDirectory, "paper-note.bin");
+                _imagePath = Path.Combine(profileDirectory, "paper-image.bin");
+            }
             _note = PaperNoteCache.Read(_notePath);
+            _fixedImage = PaperImageCache.Read(_imagePath);
             if (config != null && !string.IsNullOrEmpty(config.ConfigPath))
             {
                 _eodPath = Path.Combine(Path.GetDirectoryName(config.ConfigPath), "paper-eod.bin");
@@ -91,6 +98,8 @@ namespace CodexToolsHost.Paper
         internal AntigravityQuota AntigravityQuota { get { return _antigravity == null ? null : _antigravity.Current; } }
         internal UsageReport Usage { get { return _usage.Report; } }
         internal PaperNoteCache Note { get { lock (_gate) return _note; } }
+        internal PaperImageCache FixedImage { get { lock (_gate) return _fixedImage; } }
+        internal event Action FixedImageChanged;
         public DateTimeOffset? LastStatisticsSync
         {
             get { lock (_gate) return _lastStatisticsSync; }
@@ -119,8 +128,11 @@ namespace CodexToolsHost.Paper
                 else
                 {
                     frame = _scheduler.Confirmed(status.Rendered);
-                    if (frame == null && PaperSlots.Resolve(_config, status.Rendered) == PaperSlotContent.Note && _note != null)
+                    var content = PaperSlots.Resolve(_config, status.Rendered);
+                    if (frame == null && content == PaperSlotContent.Note && _note != null)
                         frame = _note.Frame;
+                    if ((frame == null || frame.Crc != status.RenderedCrc) && content == PaperSlotContent.Image && _fixedImage != null)
+                        frame = _fixedImage.Frame;
                 }
             }
             if (frame != null && frame.Crc == status.RenderedCrc)
@@ -159,6 +171,8 @@ namespace CodexToolsHost.Paper
         {
             var content = PaperSlots.Resolve(_config, page);
             var saved = content == PaperSlotContent.Note ? Note : null;
+            var image = content == PaperSlotContent.Image ? FixedImage : null;
+            if (image != null) return image.Frame.Pixels.ToArray();
             if (content == PaperSlotContent.Webhook)
             {
                 var cached = _scheduler.Webhook(page);
@@ -246,15 +260,17 @@ namespace CodexToolsHost.Paper
             var cached = _scheduler.Webhook(slot);
             var quota = CodexQuota;
             PaperNoteCache note;
+            PaperImageCache image;
             lock (_gate)
             {
                 note = _note;
+                image = _fixedImage;
                 if (content == PaperSlotContent.Note && _savingNote) return true;
             }
             // Preserve device-only notes when the host has no copy of their pixels.
             if (content == PaperSlotContent.Note && slot == 2 && note == null) return true;
             bool showReset = _config == null || _config.PaperShowQuotaReset;
-            byte[] pixels = SlotPixels(content, cached, note, quota, DateTimeOffset.Now, showReset);
+            byte[] pixels = SlotPixels(content, cached, note, image, quota, DateTimeOffset.Now, showReset);
             bool sent = await _scheduler.QueueAsync(identity, slot, pixels, automatic: true, isValid: delegate
             {
                 if (content != PaperSlots.Resolve(_config, slot) || cached != _scheduler.Webhook(slot)) return false;
@@ -262,6 +278,7 @@ namespace CodexToolsHost.Paper
                     return false;
                 if (content == PaperSlotContent.Note)
                     lock (_gate) return !_savingNote && note == _note;
+                if (content == PaperSlotContent.Image) return image == FixedImage;
                 return true;
             }).ConfigureAwait(false);
             if (sent && PaperSlots.UsesQuota(content) && IsUsableQuota(quota))
@@ -269,10 +286,11 @@ namespace CodexToolsHost.Paper
             return sent;
         }
 
-        private byte[] SlotPixels(PaperSlotContent content, PaperFrame cached, PaperNoteCache note, QuotaSnapshot quota,
-            DateTimeOffset now, bool showReset)
+        private byte[] SlotPixels(PaperSlotContent content, PaperFrame cached, PaperNoteCache note, PaperImageCache image,
+            QuotaSnapshot quota, DateTimeOffset now, bool showReset)
         {
             if (content == PaperSlotContent.Note && note != null) return note.Frame.Pixels;
+            if (content == PaperSlotContent.Image && image != null) return image.Frame.Pixels;
             if (content == PaperSlotContent.Webhook)
                 return cached == null ? PaperRender.WebhookPlaceholder(HttpPort) : cached.Pixels;
             return PaperSlots.Render(content, quota, AntigravityQuota, Usage, null, now, showReset);
@@ -394,6 +412,49 @@ namespace CodexToolsHost.Paper
                 lock (_gate) _savingNote = false;
                 _noteWrite.Release();
             }
+        }
+
+        public async Task<bool> SyncFixedImageAsync(byte[] sourceBytes, string mode)
+        {
+            await _imageWrite.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_disposed) throw new ObjectDisposedException("PaperSync");
+                var image = await Task.Run(delegate
+                {
+                    byte[] pixels = PaperGraphics.ImageFrame(sourceBytes, mode: mode);
+                    var candidate = new PaperImageCache(mode, pixels);
+                    if (_imagePath != null)
+                    {
+                        try { candidate.Save(_imagePath); }
+                        catch (IOException ex) { throw new IOException("无法保存本机图片缓存。", ex); }
+                        catch (UnauthorizedAccessException ex) { throw new IOException("无法保存本机图片缓存。", ex); }
+                    }
+                    return candidate;
+                }).ConfigureAwait(false);
+                lock (_gate) _fixedImage = image;
+                var changed = FixedImageChanged;
+                if (changed != null) changed();
+
+                var identity = CurrentIdentity();
+                if (identity == null) return false;
+                try
+                {
+                    bool[] results = await Task.WhenAll(SlotNumbers
+                        .Where(slot => PaperSlots.Resolve(_config, slot) == PaperSlotContent.Image)
+                        .Select(async slot => await _scheduler.QueueAsync(identity, slot, image.Frame.Pixels,
+                            show: slot == 2, bypassCooldown: true,
+                            isValid: () => PaperSlots.Resolve(_config, slot) == PaperSlotContent.Image)
+                            .ConfigureAwait(false))).ConfigureAwait(false);
+                    if (results.Any(ok => !ok)) throw new IOException("画面已被更新的请求取代。");
+                    return results.Length != 0;
+                }
+                catch (IOException ex)
+                {
+                    throw new IOException("图片已保存，墨水屏同步失败：" + ex.Message, ex);
+                }
+            }
+            finally { _imageWrite.Release(); }
         }
 
         private void OnIdentification()

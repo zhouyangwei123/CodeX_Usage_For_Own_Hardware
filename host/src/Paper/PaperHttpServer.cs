@@ -220,7 +220,7 @@ namespace CodexToolsHost.Paper
                 forceShow = QueryShow(request);
                 byte[] data = await ReadBodyAsync(request, PaperGraphics.MaxImageBytes).ConfigureAwait(false);
                 frame = PaperGraphics.ImageFrame(data, request.QueryString["fit"] ?? "contain",
-                    request.QueryString["dither"] ?? "floyd");
+                    request.QueryString["dither"] ?? "floyd", request.QueryString["mode"] ?? PaperGraphics.PhotoMode);
             }
             else
             {
@@ -300,10 +300,11 @@ namespace CodexToolsHost.Paper
 
         private static byte[] Render(IDictionary<string, object> options)
         {
-            string title = Text(options, "title"), footer = Text(options, "footer");
             switch (Text(options, "template", "card"))
             {
-                case "card": return PaperRender.WebhookCard(title, Text(options, "body"), footer, Text(options, "style", "info"));
+                case "card":
+                    return PaperRender.WebhookCard(Text(options, "title"), Text(options, "body"), Text(options, "footer"),
+                        Text(options, "style", "info"));
                 case "kv":
                     object raw;
                     object[] rows = options.TryGetValue("items", out raw) ? raw as object[] : null;
@@ -317,11 +318,11 @@ namespace CodexToolsHost.Paper
                             throw new RequestError(400, "items 的每项须包含 k 和 v。");
                         items.Add(new KeyValuePair<string, string>(Text(pair, "k"), Text(pair, "v")));
                     }
-                    return PaperRender.WebhookKeyValues(title, items);
+                    return PaperRender.WebhookKeyValues(Text(options, "title"), items);
                 case "progress":
-                    return PaperRender.WebhookProgress(title, Integer(options, "percent", -1, 0, 100), Text(options, "subtitle"), footer);
-                case "qr": return PaperRender.WebhookQr(title, Text(options, "data"), footer, Text(options, "ec", "L"));
-                default: throw new RequestError(400, "template 须为 card、kv、progress 或 qr。");
+                    return PaperRender.WebhookProgress(Text(options, "title"), Integer(options, "percent", -1, 0, 100),
+                        Text(options, "subtitle"), Text(options, "footer"));
+                default: throw new RequestError(400, "template 须为 card、kv 或 progress。");
             }
         }
 

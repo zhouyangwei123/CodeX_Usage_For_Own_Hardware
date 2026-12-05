@@ -7,6 +7,7 @@ firmware/**/Release/
 **/.metadata/
 **/CodexToolsHost.json
 **/CodexToolsHost.json.*
+**/paper-image.bin
 **/auth.json
 **/.env
 **/.env.*

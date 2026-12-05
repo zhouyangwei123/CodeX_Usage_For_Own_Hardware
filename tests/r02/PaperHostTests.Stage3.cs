@@ -32,41 +32,27 @@ internal static partial class PaperHostTests
         byte[] kv = PaperRender.WebhookKeyValues("设备状态",
             new[] { new KeyValuePair<string, string>("串口", "COM7"), new KeyValuePair<string, string>("状态", "已连接") });
         byte[] progress = PaperRender.WebhookProgress("BUILD", 72, "处理中", "STEP 3 / 4");
-        byte[] qr = PaperRender.WebhookQr("打开文档", "https://example.org/r02", "SCAN TO OPEN");
-        Check(new[] { alert, info, kv, progress, qr }.All(frame => frame.Length == 5000) &&
+        Check(new[] { alert, info, kv, progress }.All(frame => frame.Length == 5000) &&
             Black(alert, 10, 6) && !Black(info, 10, 6) && Black(progress, 135, 103) &&
             !Black(progress, 145, 103) && PaperClient.Crc32(kv) != PaperClient.Crc32(progress),
-            "all four webhook templates use native 1-bit pixels, with alert polarity and an exact progress bar");
+            "all three webhook templates use native 1-bit pixels, with alert polarity and an exact progress bar");
         Check(ThrowsArgument(() => PaperRender.WebhookCard("TEST", "\U0001f642", "")) &&
             ThrowsArgument(() => PaperRender.WebhookCard("TEST", new string('格', 200), "")),
             "webhook lettering rejects unsupported glyphs and overflowing body text");
         SaveStudioPreview(previews, "webhook-notify-alert", alert);
-        SaveStudioPreview(previews, "webhook-qr", qr);
 
-        // Segno reference fingerprints for all eight masks, with padding up to the next codeword boundary.
-        CheckQrReference("HELLO", "L", 21, new[] {
-            0x18adc2dbu, 0xdf96938fu, 0xdc26405eu, 0x60336e5au, 0x649428c9u, 0x1f9c22beu, 0x0a2bc07cu, 0xa96366a3u });
-        CheckQrReference("https://example.org/" + new string('a', 86), "M", 41, new[] {
-            0xda23fe02u, 0x03c366b4u, 0xf3680ac9u, 0x727cddecu, 0xed5421c0u, 0x201a5b0du, 0xa1e8b4b9u, 0x2f42934bu });
-        string utf8 = string.Concat(Enumerable.Repeat("你好", 15)) + "OK";
-        CheckQrReference(utf8, "M", 41, new[] {
-            0x7f57957cu, 0xa6b70dcau, 0x561c61b7u, 0xd708b692u, 0x48204abeu, 0x856e3073u, 0x049cdfc7u, 0x8a36f835u });
-        CheckQrReference(string.Concat(Enumerable.Repeat("你好世界", 8)) + "完成OK", "L", 37, new[] {
-            0x80a38855u, 0xc297b349u, 0x1e59abf4u, 0xf3267182u, 0xbe5e9348u, 0x6573a543u, 0x1853db61u, 0xbf37e4c1u });
-        Check(PaperRender.WebhookQr("", new string('中', 35) + "A", "", "L").Length == 5000 &&
-            ThrowsArgument(() => PaperRender.WebhookQr("", new string('x', 107), "", "M")) &&
-            ThrowsArgument(() => PaperRender.WebhookQr("", new string('x', 135), "", "L")),
-            "QR supports 106 UTF-8 bytes and checks the selected correction level's capacity");
-        using (var image = PaperRender.Preview(PaperRender.WebhookQr("二维码", utf8, "SCAN", "M")))
-            image.Save(Path.Combine(output, "qr-utf8-v6-m.png"), ImageFormat.Png);
-        const int origin = 38, scale = 3, modules = 41;
-        byte[] dense = PaperRender.WebhookQr("二维码", utf8, "SCAN", "M");
-        int top = 24 + (152 - modules * scale) / 2;
-        Check(Black(dense, origin, top) && !Black(dense, origin + scale, top + scale) &&
-            Black(dense, origin + scale * 2, top + scale * 2) &&
-            Enumerable.Range(origin - 12, modules * scale + 24).All(x => !Black(dense, x, top - 1) && !Black(dense, x, top + modules * scale)) &&
-            Enumerable.Range(top, modules * scale).All(y => !Black(dense, origin - 12, y) && !Black(dense, origin + modules * scale + 11, y)),
-            "QR finder modules and four-module quiet zone survive the native 200 px layout");
+        byte[] qr = PaperGraphics.ImageFrame(OrangeQrFixture(), mode: "qr");
+        Check(qr.Length == 5000 && Enumerable.Range(0, 200).All(y => Enumerable.Range(0, 200).All(x =>
+        {
+            bool inside = x >= 12 && x < 188 && y >= 12 && y < 188;
+            bool hole = x >= 56 && x < 144 && y >= 56 && y < 144;
+            return Black(qr, x, y) == (inside && !hole);
+        })), "655 x 1024 orange screenshot crops avatar and caption, keeping a clean 176 px pattern and 12 px quiet zone");
+        SaveStudioPreview(previews, "fixed-image-qr", qr);
+        Check(PaperGraphics.ImageFrame(ImageFixture(ImageFormat.Png, Color.FromArgb(64, 255, 0, 0)), mode: "qr")
+                .All(pixel => pixel == 255) &&
+            ThrowsArgument(() => PaperGraphics.ImageFrame(OrangeQrFixture(), mode: "unknown")),
+            "QR thresholds after white alpha compositing and rejects unknown image modes");
 
         byte[] gray = ImageFixture(ImageFormat.Png, Color.FromArgb(112, 112, 112));
         byte[] smooth = PaperGraphics.ImageFrame(gray, "cover", "floyd");
@@ -84,17 +70,6 @@ internal static partial class PaperHostTests
             ThrowsArgument(() => PaperGraphics.ImageFrame(new byte[] { 1, 2, 3 })) &&
             ThrowsArgument(() => PaperGraphics.ImageFrame(gray, "stretch", "none")),
             "PNG, BMP and JPEG import, centered cover/contain, alpha compositing and invalid input");
-    }
-
-    private static void CheckQrReference(string text, string ec, int size, uint[] masks)
-    {
-        var encode = typeof(PaperGraphics).GetMethod("QrModules", BindingFlags.Static | BindingFlags.NonPublic);
-        var matrix = (bool[,])encode.Invoke(null, new object[] { text, ec });
-        var bytes = new List<byte>();
-        for (int y = 0; y < size; ++y)
-            for (int x = 0; x < size; ++x) bytes.Add(matrix[x, y] ? (byte)1 : (byte)0);
-        Check(matrix.GetLength(0) == size && masks.Contains(PaperClient.Crc32(bytes.ToArray())),
-            "QR v" + (size - 17) / 4 + "-" + ec + " matches an independent module reference");
     }
 
     private static bool ThrowsArgument(Action test)
@@ -120,9 +95,101 @@ internal static partial class PaperHostTests
         }
     }
 
+    private static byte[] OrangeQrFixture()
+    {
+        using (var image = new Bitmap(655, 1024))
+        using (var graphics = Graphics.FromImage(image))
+        using (var orange = new SolidBrush(Color.FromArgb(255, 166, 24)))
+        using (var caption = new SolidBrush(Color.FromArgb(148, 148, 148)))
+        using (var stream = new MemoryStream())
+        {
+            graphics.Clear(Color.White);
+            graphics.FillEllipse(Brushes.Teal, 77, 70, 95, 95);
+            graphics.FillRectangle(Brushes.Black, 193, 110, 140, 19);
+            graphics.FillRectangle(orange, 77, 259, 500, 500);
+            graphics.FillRectangle(Brushes.White, 202, 384, 250, 250);
+            for (int x = 104; x < 530; x += 24) graphics.FillRectangle(caption, x, 841, 16, 19);
+            image.Save(stream, ImageFormat.Png);
+            return stream.ToArray();
+        }
+    }
+
+    private static string FixedImageMode(PaperSync sync)
+    {
+        var cache = typeof(PaperSync).GetProperty("FixedImage", InternalInstance).GetValue(sync, null);
+        return cache == null ? null : (string)cache.GetType().GetField("Mode", InternalInstance).GetValue(cache);
+    }
+
+    private static void CheckFixedImageSlots(byte[] info, string output)
+    {
+        string profile = Path.Combine(output, "image-fixture-" + Guid.NewGuid().ToString("N"));
+        var config = AppConfig.LoadR02(profile);
+        config.PaperSlot0 = config.PaperSlot2 = "image";
+        config.PaperEodEnabled = false;
+        config.Save();
+        config = AppConfig.LoadR02(profile);
+        string directory = Path.GetDirectoryName(config.ConfigPath);
+        string path = Path.Combine(directory, "paper-image.bin");
+        byte[] source = OrangeQrFixture();
+        byte[] qr = PaperGraphics.ImageFrame(source, mode: "qr");
+        byte[] placeholder;
+        var codex = new DelayedQuotaSource();
+        codex.FinishRefresh();
+        using (var link = new SimulatedPaperLink(false, true))
+        using (var usage = new LocalUsageService(profile))
+        using (var bridge = MockPaperBridge(config, link, codex))
+        {
+            using (var offline = new PaperSync(bridge, usage, directory, config, null))
+            {
+                placeholder = offline.Render(0, null, SampleTime);
+                Check(placeholder.Length == 5000 && placeholder.Any(pixel => pixel != 255) &&
+                    placeholder.SequenceEqual(offline.Render(2, null, SampleTime)),
+                    "unconfigured fixed-image slots share a Round16 placeholder");
+                Check(!offline.SyncFixedImageAsync(source, "qr").GetAwaiter().GetResult() && File.Exists(path) &&
+                    offline.Render(0, null, SampleTime).SequenceEqual(qr) && FixedImageMode(offline) == "qr",
+                    "offline fixed-image import saves only the converted frame and mode and updates the preview");
+            }
+
+            using (var sync = new PaperSync(bridge, usage, directory, config, null))
+            {
+                Check(sync.Render(2, null, SampleTime).SequenceEqual(qr) && FixedImageMode(sync) == "qr",
+                    "fixed image and its import mode survive restart");
+                byte[] saved = File.ReadAllBytes(path);
+                Check(ThrowsArgument(() => sync.SyncFixedImageAsync(new byte[] { 1, 2, 3 }, "qr").GetAwaiter().GetResult()) &&
+                    saved.SequenceEqual(File.ReadAllBytes(path)), "a failed import preserves the prior cache");
+                bridge.Start();
+                link.EmitInfo(info);
+                uint qrCrc = PaperClient.Crc32(qr);
+                Check(SpinWait.SpinUntil(() => sync.LastStatisticsSync.HasValue, 1800) &&
+                    link.HasPage(0, qrCrc) && link.HasPage(2, qrCrc) && !link.WasShown(2),
+                    "device identification restores the cached fixed image to each assigned slot in the background");
+                int heatmapWrites = link.PageTransfers(1);
+                byte[] photo = PaperGraphics.ImageFrame(source);
+                uint photoCrc = PaperClient.Crc32(photo);
+                Check(sync.SyncFixedImageAsync(source, "photo").GetAwaiter().GetResult() &&
+                    link.HasPage(0, photoCrc) && link.HasPage(2, photoCrc) && !link.LastWriteWasShown(0) &&
+                    link.LastWriteWasShown(2) && link.PageTransfers(1) == heatmapWrites,
+                    "manual import updates every image slot, forces only Page 2 and preserves the heatmap");
+            }
+            using (var reloaded = new PaperSync(bridge, usage, directory, config, null))
+                Check(FixedImageMode(reloaded) == "photo" && reloaded.Render(0, null, SampleTime)
+                    .SequenceEqual(PaperGraphics.ImageFrame(source)), "replacing the cache persists photo mode and its exact pixels");
+
+            byte[] damaged = File.ReadAllBytes(path);
+            damaged[damaged.Length - 1] ^= 1;
+            File.WriteAllBytes(path, damaged);
+            using (var reloaded = new PaperSync(bridge, usage, directory, config, null))
+                Check(FixedImageMode(reloaded) == null && reloaded.Render(0, null, SampleTime).SequenceEqual(placeholder),
+                    "a corrupt fixed image cache falls back to the placeholder");
+        }
+    }
+
     private static void CheckReleaseAssembly()
     {
         var assembly = typeof(PaperRender).Assembly;
+        Check(typeof(PaperRender).GetMethod("WebhookQr") == null &&
+            typeof(PaperGraphics).GetMethod("QrModules", BindingFlags.Static | BindingFlags.NonPublic) == null,
+            "release EXE omits the dynamic QR encoder and webhook renderer");
         Check(assembly.GetType("CodexToolsHost.Tests.FakeDeviceLink") == null &&
             assembly.GetType("CodexToolsHost.Program").GetMethod("RunDevelopmentCheck",
                 BindingFlags.Static | BindingFlags.NonPublic) == null &&
@@ -295,6 +362,14 @@ internal static partial class PaperHostTests
                 Request(port, "slots/0/render", token, out body, Encoding.UTF8.GetBytes("{\"show\":true}")) == 400 &&
                 Request(port, "notify", token, out body, Encoding.UTF8.GetBytes("{\"show\":false,\"ttlSeconds\":1}")) == 400,
                 "routes validate the page, method, JSON shape, force-show capability and TTL options");
+            Check(new[] { "slots/0/render", "notify", "startup" }.All(route =>
+            {
+                string qrError, unknownError;
+                return Request(port, route, token, out qrError, Encoding.UTF8.GetBytes("{\"template\":\"qr\"}")) == 400 &&
+                    Request(port, route, token, out unknownError, Encoding.UTF8.GetBytes("{\"template\":\"unknown\"}")) == 400 &&
+                    qrError == unknownError && qrError.Contains("\"error\"") &&
+                    qrError.Contains("card") && qrError.Contains("kv") && qrError.Contains("progress");
+            }), "removed QR and unknown templates return the same JSON 400 on render, notify and startup");
             Check(Request(port, "startup", token, out body, Encoding.UTF8.GetBytes("{}")) == 503 &&
                 Request(port, "slots/1/render", token, out body, Encoding.UTF8.GetBytes(AlertJson)) == 503,
                 "valid operations report JSON 503 while the device is offline");
@@ -326,15 +401,21 @@ internal static partial class PaperHostTests
             Check(Request(port, "slots/0/render", token, out body,
                 Encoding.UTF8.GetBytes("{\"template\":\"kv\",\"items\":[{\"k\":\"A\",\"v\":\"1\"}]}")) == 200 &&
                 Request(port, "slots/0/render", token, out body,
-                    Encoding.UTF8.GetBytes("{\"template\":\"progress\",\"percent\":72}")) == 200 &&
-                Request(port, "slots/0/render", token, out body,
-                    Encoding.UTF8.GetBytes("{\"template\":\"qr\",\"data\":\"https://example.org\",\"ec\":\"M\"}")) == 200,
-                "KV, progress and QR templates reach the board through HTTP");
+                    Encoding.UTF8.GetBytes("{\"template\":\"progress\",\"percent\":72}")) == 200,
+                "KV and progress templates reach the board through HTTP");
+            byte[] orange = OrangeQrFixture();
+            Check(Request(port, "slots/1/image", token, out body, orange) == 200 &&
+                link.HasPage(1, PaperClient.Crc32(PaperGraphics.ImageFrame(orange, mode: "photo"))) &&
+                Request(port, "slots/1/image?mode=qr", token, out body, orange) == 200 &&
+                link.HasPage(1, PaperClient.Crc32(PaperGraphics.ImageFrame(orange, mode: "qr"))) &&
+                Request(port, "slots/1/image?mode=unknown", token, out body, orange) == 400 && body.Contains("mode"),
+                "HTTP image uploads default to photo, accept QR auto-crop and reject unknown modes");
             byte[] notify = Encoding.UTF8.GetBytes(AlertJson.TrimEnd('}') + ",\"ttlSeconds\":1}");
             link.ReportSelection(3, installedPages: 0x07);
             Check(Request(port, "notify", token, out body, notify) == 409 && link.PageTransfers(2) == 0,
                 "a temporary notification preserves an existing board-only Page 2 frame with no readable snapshot");
-            Check(Request(port, "slots/2/image?fit=cover&dither=none", token, out body, ImageFixture(ImageFormat.Png, Color.Black)) == 200 &&
+            Check(Request(port, "slots/2/image?mode=photo&fit=cover&dither=none", token, out body,
+                ImageFixture(ImageFormat.Png, Color.Black)) == 200 &&
                 link.HasPage(2, PaperClient.Crc32(new byte[5000])), "image route decodes upload and applies query options");
             Check(Request(port, "notify", token, out body, notify) == 200 &&
                 link.LastWriteWasShown(2) && link.HasPage(2, alert), "notify force-shows Page 2 with a TTL");

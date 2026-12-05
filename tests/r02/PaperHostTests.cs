@@ -171,6 +171,7 @@ internal static partial class PaperHostTests
             CheckEndOfDayTriggers(info, args[0]);
             CheckScheduler();
             CheckPaperHttp(info, args[0]);
+            CheckFixedImageSlots(info, args[0]);
         }
         catch (Exception error)
         {
@@ -720,15 +721,19 @@ internal static partial class PaperHostTests
             Check(SpinWait.SpinUntil(() => sync.LastStatisticsSync.HasValue, 1800), "assigned dynamic slots complete their first refresh");
             now = DateTimeOffset.Now;
             Check(sync.Render(0, null, now).SequenceEqual(PaperRender.Heatmap(usage.Report, now, "24h")) &&
+                sync.Render(1, null, now).SequenceEqual(PaperRender.Heatmap(usage.Report, now)) &&
+                sync.Render(2, null, now).SequenceEqual(PaperRender.QuotaDual(quota, null, now)) &&
                 Enumerable.Range(0, 3).All(slot => link.HasPage((byte)slot, PaperClient.Crc32(sync.Render((byte)slot, null, now)))) &&
-                !link.WasShown(2), "hourly heatmap, token curve and classic quota route to their assigned slots with show=false");
+                !link.WasShown(2), "legacy token curve and classic quota settings render the daily heatmap and dual quota with show=false");
+            config.Save();
+            var migrated = AppConfig.LoadR02(profile);
+            Check(migrated.PaperSlot0 == "heatmap_24h" && migrated.PaperSlot1 == "heatmap_70d" && migrated.PaperSlot2 == "quota_dual",
+                "the profile reload resolves both legacy IDs to their replacements");
             codex.Publish(new QuotaSnapshot(87, 68, quota.PrimaryResetsAt, quota.SecondaryResetsAt,
                 now.AddMinutes(1), false, 300, 10080, ""));
-            int classic = link.PageTransfers(2);
-            int curve = link.PageTransfers(1);
-            Check(sync.RefreshAsync().Wait(1800) && classic == link.PageTransfers(2) && curve == link.PageTransfers(1) &&
-                sync.Render(1, null, now).SequenceEqual(sync.Render(1, null, now.AddMinutes(3))),
-                "observation timestamps and moving time labels do not resend unchanged slot pixels");
+            int quotaWrites = link.PageTransfers(2), heatmapWrites = link.PageTransfers(1);
+            Check(sync.RefreshAsync().Wait(1800) && quotaWrites == link.PageTransfers(2) && heatmapWrites == link.PageTransfers(1),
+                "observation timestamps do not resend unchanged dual quota or heatmap pixels");
 
             config.PaperSlot0 = "note";
             config.PaperSlot1 = "webhook";

@@ -10,6 +10,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
@@ -165,6 +166,7 @@ internal static class PaperUiTest
             CheckStatisticsPreview(form, paperSelector, bridge, usage, profile);
             CheckStage2Controls(form, paperSelector, usage, profile, args[0]);
             CheckStage3Controls(form, profile, args[0]);
+            CheckFixedImageControls(form, paperSelector, profile, args[0]);
             using (var preview = new Bitmap(form.Width, form.Height))
             {
                 form.DrawToBitmap(preview, new Rectangle(Point.Empty, form.Size));
@@ -262,6 +264,65 @@ internal static class PaperUiTest
         Console.WriteLine("PASS reset visibility updates the live 200 px preview and saved profile, and Page 1 previews the heatmap");
     }
 
+    private static void CheckFixedImageControls(SettingsForm form, ComboBox pages, string profile, string output)
+    {
+        var slot = form.Controls.Find("paperSlot2", true).OfType<ComboBox>().Single();
+        var mode = form.Controls.Find("paperImageMode", true).OfType<ComboBox>().Single();
+        var choose = form.Controls.Find("paperChooseImage", true).OfType<Button>().Single();
+        var preview = form.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
+        if (mode.Visible || choose.Visible) throw new Exception("Image controls must be hidden on the quota preview");
+        slot.SelectedItem = "固定图片 / 二维码";
+        if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "image" ||
+            !mode.Visible || !choose.Visible || !choose.Enabled || mode.SelectedIndex != 0 ||
+            !mode.Items.Cast<string>().SequenceEqual(new[] { "二维码自动裁剪（推荐）", "普通图片抖动" }))
+            throw new Exception("Image assignment must open the native preview and enable the QR-first import controls offline");
+        var placeholder = preview.Image;
+        CheckVisibleActions(form, output, "paper-fixed-image");
+
+        string path = Path.Combine(output, "synthetic-image.png");
+        using (var bitmap = new Bitmap(80, 80))
+        using (var graphics = Graphics.FromImage(bitmap))
+        {
+            graphics.Clear(Color.White);
+            graphics.FillRectangle(Brushes.Orange, 10, 10, 60, 60);
+            bitmap.Save(path, ImageFormat.Png);
+        }
+        mode.SelectedIndex = 1;
+        object panel = typeof(SettingsForm).GetField("_paperPanel", Instance).GetValue(form);
+        Task import = null;
+        using (var pump = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = form.Location })
+        using (var watchdog = new Timer { Interval = 20 })
+        {
+            var deadline = new Stopwatch();
+            pump.Shown += delegate
+            {
+                import = (Task)panel.GetType().GetMethod("ImportImageAsync", Instance).Invoke(panel, new object[] { path });
+                deadline.Start();
+                watchdog.Start();
+            };
+            watchdog.Tick += delegate
+            {
+                if (import.IsCompleted) pump.DialogResult = DialogResult.OK;
+                else if (deadline.ElapsedMilliseconds >= 5000) pump.DialogResult = DialogResult.Cancel;
+            };
+            if (pump.ShowDialog(form) != DialogResult.OK) throw new TimeoutException("Offline fixed-image import did not finish");
+        }
+        import.GetAwaiter().GetResult();
+        if (ReferenceEquals(placeholder, preview.Image) || !File.Exists(Path.Combine(profile, "paper-image.bin")))
+            throw new Exception("Offline import must refresh the preview and write the local image cache");
+        using (var expected = PaperRender.Preview(PaperGraphics.ImageFrame(File.ReadAllBytes(path), mode: "photo")))
+        {
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
+            pages.SelectedIndex = 0;
+            if (mode.Visible || choose.Visible) throw new Exception("Switching away must hide the image editor");
+            pages.SelectedIndex = 2;
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
+        }
+        slot.SelectedItem = "手动便签";
+        pages.SelectedIndex = 0;
+        Console.WriteLine("PASS fixed-image slot persists, imports offline and restores the exact 200 px preview when revisited");
+    }
+
     private static void CheckPreviewPixels(Bitmap actual, Bitmap expected)
     {
         if (actual.Size != expected.Size) throw new Exception("Preview must use native dimensions");
@@ -274,10 +335,12 @@ internal static class PaperUiTest
     private static void CheckStage2Controls(SettingsForm form, ComboBox pages, LocalUsageService usage, string profile, string output)
     {
         var slots = Enumerable.Range(0, 3).Select(slot => form.Controls.Find("paperSlot" + slot, true).OfType<ComboBox>().Single()).ToArray();
-        if (slots.Any(slot => !slot.Visible || slot.Items.Count != 7) || !slots.Select(slot => slot.SelectedIndex).SequenceEqual(new[] { 0, 2, 5 }))
-            throw new Exception("Configured slot controls must offer all seven components and display their defaults");
+        string[] choices = { "双平台额度", "70 天热力图", "24 小时热力图", "固定图片 / 二维码", "手动便签", "Webhook" };
+        if (slots.Any(slot => !slot.Visible || !slot.Items.Cast<string>().SequenceEqual(choices)) ||
+            !slots.Select(slot => (string)slot.SelectedItem).SequenceEqual(new[] { choices[0], choices[1], choices[4] }))
+            throw new Exception("Configured slot controls must offer the six components and display their defaults");
         var preview = form.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
-        slots[2].SelectedIndex = 3;
+        slots[2].SelectedItem = "24 小时热力图";
         if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "heatmap_24h")
             throw new Exception("Changing Page 2 must select its preview and persist the assignment");
         using (Bitmap expected = PaperRender.Preview(PaperRender.Heatmap(usage.Report, DateTimeOffset.Now, "24h")))
@@ -285,11 +348,11 @@ internal static class PaperUiTest
         var note = form.Controls.Find("paperNoteText", true).OfType<TextBox>().Single();
         if (note.Visible || pages.Items.Count != 6)
             throw new Exception("The note draft must have its own preview when no slot is assigned to notes");
-        slots[1].SelectedIndex = 5;
+        slots[1].SelectedItem = "手动便签";
         if (pages.SelectedIndex != 1 || !note.Visible || pages.Items.Count != 5)
             throw new Exception("The note editor must move to the assigned slot");
-        slots[2].SelectedIndex = 5;
-        slots[1].SelectedIndex = 2;
+        slots[2].SelectedItem = "手动便签";
+        slots[1].SelectedItem = "70 天热力图";
 
         pages.SelectedIndex = 4;
         var enabled = form.Controls.Find("paperEodEnabled", true).OfType<CheckBox>().Single();

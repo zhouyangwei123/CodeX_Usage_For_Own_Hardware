@@ -65,28 +65,6 @@ namespace CodexToolsHost.Paper
             return page.Bytes;
         }
 
-        public static byte[] WebhookQr(string title, string data, string footer, string ec = "L")
-        {
-            var page = new Canvas();
-            bool hasTitle = !string.IsNullOrWhiteSpace(title), hasFooter = !string.IsNullOrWhiteSpace(footer);
-            int top = hasTitle ? 24 : 0, bottom = hasFooter ? 176 : Size;
-            if (hasTitle) WebhookCentered(page, title, 3, round: true);
-            if (hasFooter) WebhookCentered(page, footer, 181);
-
-            bool[,] modules = PaperGraphics.QrModules(data, ec);
-            int count = modules.GetLength(0);
-            // Reserve four whole modules on all sides, including next to title and footer.
-            int scale = (bottom - top) / (count + 8);
-            int left = (Size - count * scale) / 2;
-            int startY = top + (bottom - top - count * scale) / 2;
-            for (int y = 0; y < count; ++y)
-                for (int x = 0; x < count; ++x)
-                    if (modules[x, y])
-                        for (int dy = 0; dy < scale; ++dy)
-                            page.Rule(left + x * scale, left + (x + 1) * scale - 1, startY + y * scale + dy);
-            return page.Bytes;
-        }
-
         private static Canvas WebhookHeader(string title, bool alert)
         {
             var page = new Canvas();
@@ -109,39 +87,39 @@ namespace CodexToolsHost.Paper
             WebhookCentered(page, footer, 177);
         }
 
-        private static void WebhookCentered(Canvas page, string text, int y, bool round = false)
+        private static void WebhookCentered(Canvas page, string text, int y)
         {
-            int width = WebhookWidth(text, WebWidth, round);
-            WebhookText(page, text, (Size - width) / 2, y, round);
+            int width = WebhookWidth(text, WebWidth);
+            WebhookText(page, text, (Size - width) / 2, y);
         }
 
-        private static int WebhookWidth(string text, int limit, bool round = false)
+        private static int WebhookWidth(string text, int limit)
         {
             int width = 0;
             foreach (char value in text ?? "")
             {
-                width += WebhookAdvance(value, round);
+                width += WebhookAdvance(value);
                 if (width > limit) throw new ArgumentException("推送文字超出一行可显示的宽度。");
             }
             return width;
         }
 
-        private static int WebhookAdvance(char value, bool round)
+        private static int WebhookAdvance(char value)
         {
             if (char.IsControl(value)) throw new ArgumentException("推送文字含不可显示的控制字符。");
-            if (!round && PaperPixelFont.HasGlyph(value)) return PaperPixelFont.Advance(value);
+            if (PaperPixelFont.HasGlyph(value)) return PaperPixelFont.Advance(value);
             return GlyphFor(value).Width;
         }
 
-        private static void WebhookText(Canvas page, string text, int x, int y, bool round = false, bool white = false)
+        private static void WebhookText(Canvas page, string text, int x, int y, bool white = false)
         {
             foreach (char value in text ?? "")
             {
                 string glyph = value.ToString();
-                if (!round && PaperPixelFont.HasGlyph(value))
+                if (PaperPixelFont.HasGlyph(value))
                     PaperPixelFont.Draw(glyph, x, y + 4, 1, white ? (Action<int, int>)page.WhiteDot : page.Dot);
                 else page.Text(glyph, x, y, white: white);
-                x += WebhookAdvance(value, round);
+                x += WebhookAdvance(value);
             }
         }
 
@@ -152,7 +130,7 @@ namespace CodexToolsHost.Paper
             for (int i = 0; i < text.Length; ++i)
             {
                 bool newline = text[i] == '\n';
-                int glyph = newline ? 0 : WebhookAdvance(text[i], false);
+                int glyph = newline ? 0 : WebhookAdvance(text[i]);
                 if (newline || advance + glyph > width)
                 {
                     if (rows-- == 0) throw new ArgumentException("卡片正文最多显示 6 行。");
