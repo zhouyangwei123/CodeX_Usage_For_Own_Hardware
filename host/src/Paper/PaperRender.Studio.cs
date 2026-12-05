@@ -12,16 +12,6 @@ namespace CodexToolsHost.Paper
         private const int StudioLeft = 8, StudioRight = 192;
         private static readonly string[] CompactUnits = { "", "K", "M", "B", "T", "Q", "E" };
 
-        internal static byte[] WebhookPlaceholder()
-        {
-            var page = new Canvas();
-            Capsule(page, "WEBHOOK", 8, 6, 62, 17);
-            StudioRule(page, 33);
-            StudioRule(page, 34);
-            CenterText(page, "暂无推送", 100, 91);
-            return page.Bytes;
-        }
-
         public static byte[] QuotaDual(QuotaSnapshot codex, AntigravityQuota antigravity, DateTimeOffset now,
             bool showReset = true)
         {

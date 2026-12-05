@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using CodexToolsHost.Model;
@@ -15,6 +16,7 @@ namespace CodexToolsHost.UI
         private const int EndOfDayPreview = 4, UnassignedNotePreview = 5;
         private readonly PaperSync _sync;
         private readonly AppConfig _config;
+        private readonly PaperHttpServer _http;
         private readonly ComboBox _page = Choice("paperPage", 200);
         private readonly ComboBox[] _slots = new ComboBox[PaperSlots.Count];
         private readonly PictureBox _preview = new PictureBox { Name = "paperPreview", Width = 202, Height = 202,
@@ -37,6 +39,12 @@ namespace CodexToolsHost.UI
             Text = "锁屏、关机或注销时提前结算" };
         private readonly TextBox _eodSignoff = new TextBox { Name = "paperEodSignoff", Dock = DockStyle.Fill, MaxLength = 240 };
         private readonly Button _settle = new Button { Name = "paperEodSettle", Text = "立即结算并同步启动页" };
+        private readonly CheckBox _httpEnabled = new CheckBox { Name = "paperHttpEnabled", Text = "启用本机推送", AutoSize = true };
+        private readonly NumericUpDown _httpPort = new NumericUpDown { Name = "paperHttpPort", Minimum = 1, Maximum = 65535, Width = 78 };
+        private readonly Label _httpStatus = new Label { Name = "paperHttpStatus", AutoSize = true, Dock = DockStyle.Fill };
+        private readonly Button _applyHttpPort = new Button { Name = "paperHttpApplyPort", Text = "应用端口" };
+        private readonly Button _copyHttpToken = new Button { Name = "paperHttpCopyToken", Text = "复制 Token" };
+        private readonly Button _copyHttpExample = new Button { Name = "paperHttpCopyExample", Text = "复制 curl 示例" };
         private readonly TableLayoutPanel _arrangement = Section();
         private readonly TableLayoutPanel _textEditor = Section();
         private readonly TableLayoutPanel _eodEditor = Section();
@@ -47,10 +55,11 @@ namespace CodexToolsHost.UI
         private PaperStartupState _lastStartupRead;
         private byte[] _previewPixels;
 
-        public PaperSettingsPanel(PaperSync sync, AppConfig config)
+        public PaperSettingsPanel(PaperSync sync, AppConfig config, PaperHttpServer http = null)
         {
             _sync = sync;
             _config = config;
+            _http = http;
             Dock = DockStyle.Fill;
             Padding = new Padding(24, 18, 24, 16);
             AutoScroll = true;
@@ -81,6 +90,7 @@ namespace CodexToolsHost.UI
             editors.Controls.Add(_arrangement);
             editors.Controls.Add(_textEditor);
             editors.Controls.Add(_eodEditor);
+            editors.Controls.Add(BuildHttpSection());
             layout.Controls.Add(editors, 1, 1);
             _status.Margin = new Padding(0, 16, 0, 3);
             layout.Controls.Add(_status, 0, 2);
@@ -119,7 +129,9 @@ namespace CodexToolsHost.UI
             _settle.Click += async delegate { await SettleAsync(); };
             _timer.Tick += delegate
             {
-                if (!Visible || _sync == null) return;
+                if (!Visible) return;
+                UpdateHttpStatus();
+                if (_sync == null) return;
                 _sync.QueryStatus();
                 if (EditingStartup)
                 {
@@ -131,6 +143,66 @@ namespace CodexToolsHost.UI
             };
             _page.SelectedIndex = 0;
             _timer.Start();
+        }
+
+        private TableLayoutPanel BuildHttpSection()
+        {
+            var section = Section();
+            section.Margin = new Padding(0, 12, 0, 0);
+            section.Controls.Add(SectionTitle("本机推送接口 (HTTP)"));
+            _httpEnabled.Checked = _config.PaperHttpEnabled;
+            _httpPort.Value = AppConfig.NormalizePaperHttpPort(_config.PaperHttpPort);
+            _httpPort.AccessibleName = "本机推送端口";
+            var portLabel = new Label { Text = "端口", AutoSize = true, Anchor = AnchorStyles.Left };
+            foreach (var button in new[] { _applyHttpPort, _copyHttpToken, _copyHttpExample }) PaperUiStyle.FitAction(button);
+            section.Controls.Add(Actions(_httpEnabled, portLabel, _httpPort, _applyHttpPort));
+            section.Controls.Add(_httpStatus);
+            section.Controls.Add(Actions(_copyHttpToken, _copyHttpExample));
+            _httpEnabled.CheckedChanged += delegate
+            {
+                _config.PaperHttpEnabled = _httpEnabled.Checked;
+                ApplyHttpSettings();
+            };
+            _httpPort.ValueChanged += delegate { UpdateHttpStatus(); };
+            _applyHttpPort.Click += delegate
+            {
+                _config.PaperHttpPort = (int)_httpPort.Value;
+                ApplyHttpSettings();
+                if (_sync != null)
+                    for (byte slot = 0; slot < PaperSlots.Count; ++slot)
+                        if (PaperSlots.Resolve(_config, slot) == PaperSlotContent.Webhook) _sync.QueueSlotUpdate(slot);
+                if (!EditingNote && !EditingStartup) UpdatePreview(false);
+            };
+            _copyHttpToken.Click += delegate { CopyHttpText(_config.PaperHttpToken, "已复制 Token。"); };
+            _copyHttpExample.Click += delegate
+            {
+                CopyHttpText("curl.exe -H \"Authorization: Bearer $(Read-Host 'Paper HTTP Token')\" http://" +
+                    PaperHttpServer.Address(_config.PaperHttpPort) + "/api/v1/status", "已复制 curl 示例。");
+            };
+            UpdateHttpStatus();
+            return section;
+        }
+
+        private void ApplyHttpSettings()
+        {
+            SaveConfig();
+            if (_http != null) _http.ApplyConfig();
+            UpdateHttpStatus();
+        }
+
+        private void UpdateHttpStatus()
+        {
+            _httpStatus.Text = _http != null ? _http.State :
+                PaperHttpServer.Address(_config.PaperHttpPort) + " · HTTP 服务未启动";
+            _applyHttpPort.Enabled = _httpPort.Value != _config.PaperHttpPort;
+            _copyHttpToken.Enabled = !string.IsNullOrEmpty(_config.PaperHttpToken);
+        }
+
+        private void CopyHttpText(string text, string message)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try { Clipboard.SetText(text); _result.Text = message; }
+            catch (ExternalException) { _result.Text = "无法访问剪贴板。"; }
         }
 
         internal Button SyncAction { get { return _send; } }
@@ -264,7 +336,7 @@ namespace CodexToolsHost.UI
         private void ReadStartup()
         {
             var saved = _sync.Startup;
-            if (saved == null || _working || _startupDirty || saved == _lastStartupRead || _sync.IsEndOfDayStartup(saved)) return;
+            if (saved == null || _working || _startupDirty || saved == _lastStartupRead || _sync.IsRenderedStartup(saved)) return;
             _lastStartupRead = saved;
             _loadingStartup = true;
             try { _startup.Text = EditorText(saved.Text); }

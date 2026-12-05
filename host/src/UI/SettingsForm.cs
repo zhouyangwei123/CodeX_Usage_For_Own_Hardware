@@ -108,6 +108,7 @@ namespace CodexToolsHost.UI
         private TabControl _tabs;
         private TabPage _paperPage;
         private PaperSettingsPanel _paperPanel;
+        private readonly PaperHttpServer _paperHttp;
         private Button[] _navigationButtons;
         private TabControl _servicesSections;
         private TabControl _diagnosticsSections;
@@ -173,12 +174,17 @@ namespace CodexToolsHost.UI
 
         public SettingsForm(AppConfig config, BridgeService bridge,
             LocalUsageService usage, ReleaseUpdateService updates, PaperSync paper = null)
+            : this(config, bridge, usage, updates, paper, null) { }
+
+        internal SettingsForm(AppConfig config, BridgeService bridge,
+            LocalUsageService usage, ReleaseUpdateService updates, PaperSync paper, PaperHttpServer paperHttp)
         {
             _config = config;
             _bridge = bridge;
             _usage = usage;
             _updates = updates;
             _paper = paper;
+            _paperHttp = paperHttp;
             _usePaperPalette = bridge.UsesPaper && !SystemInformation.HighContrast;
             Text = bridge.UsesPaper ? "CodeX Tools R0.2 设置" : "CodeX Tools 设置";
             Icon = HostApplicationIcon.Shared;
@@ -229,7 +235,7 @@ namespace CodexToolsHost.UI
             if (_bridge.UsesPaper)
             {
                 _paperPage = new TabPage("墨水屏");
-                _paperPanel = new PaperSettingsPanel(_paper, _config);
+                _paperPanel = new PaperSettingsPanel(_paper, _config, _paperHttp);
                 _paperPage.Controls.Add(_paperPanel);
                 _tabs.TabPages.Add(_paperPage);
             }

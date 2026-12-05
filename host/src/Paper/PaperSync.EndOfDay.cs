@@ -15,27 +15,37 @@ namespace CodexToolsHost.Paper
         private readonly Timer _eodTimer;
         private readonly string _eodPath;
         private PaperNoteCache _endOfDay;
+        private PaperNoteCache _webhookStartup;
         private Task<bool> _autoEndOfDay;
 
         public Task SyncStartupAsync(string text)
         {
+            return WriteStartupAsync(PaperRender.Startup(text), text, false);
+        }
+
+        internal Task WriteStartupAsync(byte[] pixels, string text, bool rememberFrame)
+        {
             if (!IsStartupReady) throw new IOException("请连接支持启动页的 R0.2 固件。");
             var identity = _bridge.PaperIdentity;
+            text = PaperRender.NormalizeStartupText(text);
             return Task.Run(delegate
             {
-                byte[] pixels = PaperRender.Startup(text);
                 lock (_startupWrite)
                 {
                     EnsureStartupReady(identity);
-                    _bridge.Paper.SendStartup(pixels, text, () => EnsureStartupReady(identity));
+                    var cache = new PaperNoteCache(text, new PaperFrame(pixels, PaperClient.Crc32(pixels)));
+                    QueryStartup();
+                    if (!MatchesStartup(cache, Startup))
+                        _bridge.Paper.SendStartup(pixels, text, () => EnsureStartupReady(identity));
+                    lock (_gate) _webhookStartup = rememberFrame ? cache : null;
                     QueryStartup();
                 }
             });
         }
 
-        internal bool IsEndOfDayStartup(PaperStartupState state)
+        internal bool IsRenderedStartup(PaperStartupState state)
         {
-            lock (_gate) return MatchesStartup(_endOfDay, state);
+            lock (_gate) return MatchesStartup(_endOfDay, state) || MatchesStartup(_webhookStartup, state);
         }
 
         private static bool MatchesStartup(PaperNoteCache cache, PaperStartupState startup)
@@ -94,7 +104,7 @@ namespace CodexToolsHost.Paper
                     if (_config.PaperPendingEodDate == day)
                     {
                         QueryStartup();
-                        if (!IsEndOfDayStartup(Startup)) return false;
+                        lock (_gate) if (!MatchesStartup(_endOfDay, Startup)) return false;
                         _config.SavePaperEodDate(day, false);
                         return true;
                     }

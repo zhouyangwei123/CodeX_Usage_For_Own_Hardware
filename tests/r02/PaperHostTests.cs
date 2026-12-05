@@ -20,7 +20,7 @@ using CodexToolsHost.Quota;
 using CodexToolsHost.Tests;
 using CodexToolsHost.Usage;
 
-internal static class PaperHostTests
+internal static partial class PaperHostTests
 {
     internal static readonly DateTimeOffset SampleTime =
         new DateTimeOffset(2026, 11, 28, 13, 24, 0, TimeSpan.FromHours(8));
@@ -91,6 +91,8 @@ internal static class PaperHostTests
             CheckEndOfDayFrames(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")));
             CheckStudioConfig(args[0]);
             CheckFullDayUsage(args[0]);
+            CheckStage3Frames(args[0]);
+            CheckReleaseAssembly();
         }
         catch (Exception error)
         {
@@ -167,6 +169,8 @@ internal static class PaperHostTests
             CheckStatisticsStartup(info, Path.Combine(args[0], "startup-fixture"), true);
             CheckConfiguredSlots(info, args[0]);
             CheckEndOfDayTriggers(info, args[0]);
+            CheckScheduler();
+            CheckPaperHttp(info, args[0]);
         }
         catch (Exception error)
         {
@@ -948,15 +952,20 @@ internal static class PaperHostTests
         private byte[] _startupRecord;
         private readonly List<Tuple<byte, uint, bool>> completed = new List<Tuple<byte, uint, bool>>();
         private readonly bool failFirstQuotaBegin;
+        private readonly bool simulatePaperStatus;
+        private byte selected = 3, available;
+        private readonly uint[] pageCrcs = new uint[4];
+        private bool displayFault;
         private int lastStatusState = -1;
         public int LastStatusState { get { return Volatile.Read(ref lastStatusState); } }
         public bool QuotaBeginFailed { get; private set; }
         public volatile bool FailNextStartupBegin;
         public volatile bool DropNextStartupEndAck;
 
-        public SimulatedPaperLink(bool failFirstQuotaBegin = false)
+        public SimulatedPaperLink(bool failFirstQuotaBegin = false, bool simulatePaperStatus = false)
         {
             this.failFirstQuotaBegin = failFirstQuotaBegin;
+            this.simulatePaperStatus = simulatePaperStatus;
         }
 
         public bool HasPage(byte page, uint? crc = null)
@@ -972,6 +981,26 @@ internal static class PaperHostTests
         public bool WasShown(byte page)
         {
             lock (completed) return completed.Any(item => item.Item1 == page && item.Item3);
+        }
+
+        public bool LastWriteWasShown(byte page)
+        {
+            lock (completed) return completed.Last(item => item.Item1 == page).Item3;
+        }
+
+        public void ReportSelection(byte page, bool fault = false, byte? installedPages = null)
+        {
+            byte[] status;
+            lock (completed)
+            {
+                selected = page;
+                displayFault = fault;
+                if (installedPages.HasValue) available = installedPages.Value;
+                status = new[] { selected, selected, (byte)(fault ? 1 : 0), available }
+                    .Concat(BitConverter.GetBytes(pageCrcs[selected])).ToArray();
+            }
+            var receiver = FrameReceived;
+            if (receiver != null) receiver(FrameCodec.MsgPaperStatus, status);
         }
 
         public void EmitInfo(byte[] info)
@@ -1022,12 +1051,20 @@ internal static class PaperHostTests
                 {
                     completed.Add(Tuple.Create(_page, _crc, _show));
                     if (_page == 3) _startupRecord = Received.ToArray();
+                    available |= (byte)(1 << _page);
+                    pageCrcs[_page] = _crc;
                 }
+                if (simulatePaperStatus && _page != 3) ReportSelection(_show ? _page : selected);
                 if (_page == 3 && DropNextStartupEndAck)
                 {
                     DropNextStartupEndAck = false;
                     return true;
                 }
+            }
+            else if (type == FrameCodec.MsgPaperQuery && simulatePaperStatus)
+            {
+                ReportSelection(selected, displayFault);
+                return true;
             }
             else if (type == FrameCodec.MsgPaperStartupQuery)
             {

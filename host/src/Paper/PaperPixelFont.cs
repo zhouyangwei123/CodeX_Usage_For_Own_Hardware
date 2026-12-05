@@ -102,7 +102,7 @@ namespace CodexToolsHost.Paper
         }
 
         internal static bool HasGlyph(char character) { return Glyphs.ContainsKey(character); }
-        private static int Advance(char character) { return character == ' ' ? 4 : GlyphWidth + 1; }
+        internal static int Advance(char character) { return character == ' ' ? 4 : GlyphWidth + 1; }
 
         internal static int Measure(string text, int scale)
         {

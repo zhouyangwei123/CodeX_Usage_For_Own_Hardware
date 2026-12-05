@@ -24,8 +24,8 @@ namespace CodexToolsHost.Paper
         private readonly AntigravityQuotaService _antigravity;
         private readonly Timer _timer;
         private readonly object _gate = new object();
-        private readonly object _slotWrite = new object();
-        private readonly PaperFrame[] _slots = new PaperFrame[PaperSlots.Count];
+        private readonly PaperScheduler _scheduler;
+        private readonly SemaphoreSlim _noteWrite = new SemaphoreSlim(1);
         private readonly string _notePath;
         private Task _refresh;
         private R02DeviceInfo _refreshIdentity;
@@ -35,6 +35,7 @@ namespace CodexToolsHost.Paper
         private volatile bool _disposed;
         private DateTimeOffset? _lastStatisticsSync;
         private PaperNoteCache _note;
+        private bool _savingNote;
         private PaperStartupState _startupSnapshot;
         private PaperFrame _startupFrame;
 
@@ -45,11 +46,19 @@ namespace CodexToolsHost.Paper
 
         public PaperSync(BridgeService bridge, LocalUsageService usage, string profileDirectory, AppConfig config,
             AntigravityQuotaService antigravity)
+            : this(bridge, usage, profileDirectory, config, antigravity,
+                PaperScheduler.DefaultDebounceMs, PaperScheduler.DefaultCooldownMs)
+        {
+        }
+
+        internal PaperSync(BridgeService bridge, LocalUsageService usage, string profileDirectory, AppConfig config,
+            AntigravityQuotaService antigravity, int debounceMs, int cooldownMs)
         {
             _bridge = bridge;
             _usage = usage;
             _config = config;
             _antigravity = antigravity;
+            _scheduler = new PaperScheduler(bridge.Paper, CurrentIdentity, debounceMs, cooldownMs);
             if (!string.IsNullOrEmpty(profileDirectory))
                 _notePath = Path.Combine(profileDirectory, "paper-note.bin");
             _note = PaperNoteCache.Read(_notePath);
@@ -106,10 +115,10 @@ namespace CodexToolsHost.Paper
             lock (_gate)
             {
                 if (status.Rendered == PaperClient.StartupPage) frame = GetStartupFrame();
-                else if (status.Rendered >= _slots.Length) frame = null;
+                else if (status.Rendered >= PaperSlots.Count) frame = null;
                 else
                 {
-                    frame = _slots[status.Rendered];
+                    frame = _scheduler.Confirmed(status.Rendered);
                     if (frame == null && PaperSlots.Resolve(_config, status.Rendered) == PaperSlotContent.Note && _note != null)
                         frame = _note.Frame;
                 }
@@ -129,6 +138,7 @@ namespace CodexToolsHost.Paper
         private PaperFrame GetStartupFrame()
         {
             var state = Startup;
+            if (MatchesStartup(_webhookStartup, state)) return _webhookStartup.Frame;
             if (MatchesStartup(_endOfDay, state)) return _endOfDay.Frame;
             if (_startupSnapshot == state) return _startupFrame;
             _startupSnapshot = state;
@@ -149,6 +159,11 @@ namespace CodexToolsHost.Paper
         {
             var content = PaperSlots.Resolve(_config, page);
             var saved = content == PaperSlotContent.Note ? Note : null;
+            if (content == PaperSlotContent.Webhook)
+            {
+                var cached = _scheduler.Webhook(page);
+                return cached == null ? PaperRender.WebhookPlaceholder(HttpPort) : cached.Pixels.ToArray();
+            }
             return saved != null && (note == null || note == saved.Text) ? saved.Frame.Pixels.ToArray() :
                 PaperSlots.Render(content, CodexQuota, AntigravityQuota, Usage, note, now,
                     _config == null || _config.PaperShowQuotaReset);
@@ -186,14 +201,17 @@ namespace CodexToolsHost.Paper
             try
             {
                 // Slot 0 releases the startup screen even while quota and usage are opening.
-                if (initial && !SendSlot(identity, 0)) return;
+                Task<bool> first = initial ? SendSlotAsync(identity, 0) : Task.FromResult(true);
+                var status = Status;
+                if (initial && (status == null || status.Selected != 0) &&
+                    !await first.ConfigureAwait(false)) return;
                 var assignment = SlotNumbers.Select(slot => PaperSlots.Resolve(_config, slot)).ToArray();
                 var quota = RefreshSlotsAsync(identity, SlotNumbers.Where(slot => PaperSlots.UsesQuota(assignment[slot])),
                     _bridge.Codex.RefreshQuotaAsync);
                 var usage = RefreshSlotsAsync(identity, SlotNumbers.Where(slot => PaperSlots.UsesUsage(assignment[slot])), _usage.RefreshAsync);
                 var staticSlots = RefreshSlotsAsync(identity,
                     SlotNumbers.Where(slot => !PaperSlots.UsesQuota(assignment[slot]) && !PaperSlots.UsesUsage(assignment[slot])), null);
-                bool[] sent = await Task.WhenAll(quota, usage, staticSlots).ConfigureAwait(false);
+                bool[] sent = await Task.WhenAll(first, quota, usage, staticSlots).ConfigureAwait(false);
                 lock (_gate)
                     if (sent.All(ok => ok) && IsCurrent(identity)) _lastStatisticsSync = DateTimeOffset.Now;
             }
@@ -211,57 +229,68 @@ namespace CodexToolsHost.Paper
                 try { await refresh().ConfigureAwait(false); }
                 catch { /* The source publishes its last available snapshot. */ }
             }
-            return SendSlots(identity, slots);
+            return await SendSlotsAsync(identity, slots).ConfigureAwait(false);
         }
 
-        private bool SendSlots(R02DeviceInfo identity, IEnumerable<byte> slots)
+        private async Task<bool> SendSlotsAsync(R02DeviceInfo identity, IEnumerable<byte> slots)
         {
-            foreach (byte slot in slots)
-                if (!SendSlot(identity, slot)) return false;
-            return true;
+            // Queue every slot before waiting. A foreground debounce must not hold back a background page.
+            var results = await Task.WhenAll(slots.Select(slot => SendSlotAsync(identity, slot))).ConfigureAwait(false);
+            return results.All(ok => ok);
         }
 
-        private bool SendSlot(R02DeviceInfo identity, byte slot)
-        {
-            lock (_slotWrite)
-            {
-                PaperFrame previous;
-                PaperNoteCache note;
-                lock (_gate)
-                {
-                    if (!IsCurrent(identity)) return false;
-                    previous = _slots[slot];
-                    note = _note;
-                }
-                var content = PaperSlots.Resolve(_config, slot);
-                // With no local note, preserve an existing device-only note across reconnects.
-                if (content == PaperSlotContent.Note && slot == 2 && note == null && previous == null) return true;
-                var quota = CodexQuota;
-                var now = DateTimeOffset.Now;
-                byte[] pixels = content == PaperSlotContent.Note && note != null ? note.Frame.Pixels :
-                    PaperSlots.Render(content, quota, AntigravityQuota, Usage, null, now,
-                        _config == null || _config.PaperShowQuotaReset);
-                if (!SendSlotFrame(identity, slot, previous, pixels, false)) return false;
-                if (PaperSlots.UsesQuota(content) && IsUsableQuota(quota))
-                    lock (_gate) if (_awaitingFirstQuota == identity) _awaitingFirstQuota = null;
-                return true;
-            }
-        }
-
-        private bool SendSlotFrame(R02DeviceInfo identity, byte slot, PaperFrame previous, byte[] pixels, bool show)
+        private async Task<bool> SendSlotAsync(R02DeviceInfo identity, byte slot)
         {
             if (!IsCurrent(identity)) return false;
-            var status = Status;
-            if (previous != null && (status == null || !status.DisplayFault) && previous.Pixels.SequenceEqual(pixels) &&
-                (!show || status != null && status.Selected == slot)) return true;
-
-            var frame = new PaperFrame(pixels, _bridge.Paper.SendPage(slot, pixels, show));
+            var content = PaperSlots.Resolve(_config, slot);
+            var cached = _scheduler.Webhook(slot);
+            var quota = CodexQuota;
+            PaperNoteCache note;
             lock (_gate)
             {
-                if (!IsCurrent(identity)) return false;
-                _slots[slot] = frame;
-                return true;
+                note = _note;
+                if (content == PaperSlotContent.Note && _savingNote) return true;
             }
+            // Preserve device-only notes when the host has no copy of their pixels.
+            if (content == PaperSlotContent.Note && slot == 2 && note == null) return true;
+            bool showReset = _config == null || _config.PaperShowQuotaReset;
+            byte[] pixels = SlotPixels(content, cached, note, quota, DateTimeOffset.Now, showReset);
+            bool sent = await _scheduler.QueueAsync(identity, slot, pixels, automatic: true, isValid: delegate
+            {
+                if (content != PaperSlots.Resolve(_config, slot) || cached != _scheduler.Webhook(slot)) return false;
+                if (PaperSlots.UsesQuota(content) && _config != null && showReset != _config.PaperShowQuotaReset)
+                    return false;
+                if (content == PaperSlotContent.Note)
+                    lock (_gate) return !_savingNote && note == _note;
+                return true;
+            }).ConfigureAwait(false);
+            if (sent && PaperSlots.UsesQuota(content) && IsUsableQuota(quota))
+                lock (_gate) if (_awaitingFirstQuota == identity) _awaitingFirstQuota = null;
+            return sent;
+        }
+
+        private byte[] SlotPixels(PaperSlotContent content, PaperFrame cached, PaperNoteCache note, QuotaSnapshot quota,
+            DateTimeOffset now, bool showReset)
+        {
+            if (content == PaperSlotContent.Note && note != null) return note.Frame.Pixels;
+            if (content == PaperSlotContent.Webhook)
+                return cached == null ? PaperRender.WebhookPlaceholder(HttpPort) : cached.Pixels;
+            return PaperSlots.Render(content, quota, AntigravityQuota, Usage, null, now, showReset);
+        }
+
+        private int HttpPort { get { return _config == null ? AppConfig.DefaultPaperHttpPort : _config.PaperHttpPort; } }
+
+        internal Task<bool> PushAsync(byte slot, byte[] pixels, bool show, int ttlSeconds, bool notification)
+        {
+            if (ttlSeconds > 0 && Status == null) QueryStatus();
+            return _scheduler.QueueAsync(CurrentIdentity(), slot, pixels, show, ttlSeconds: ttlSeconds,
+                fallback: ttlSeconds == 0 ? (Func<PaperFrame>)null : Page2Fallback, cacheWebhook: !notification);
+        }
+
+        private PaperFrame Page2Fallback()
+        {
+            byte[] pixels = Render(2, null, DateTimeOffset.Now);
+            return new PaperFrame(pixels, PaperClient.Crc32(pixels));
         }
 
         private static bool IsUsableQuota(QuotaSnapshot quota)
@@ -278,11 +307,11 @@ namespace CodexToolsHost.Paper
                 if (!IsCurrent(identity) || _sendingFirstQuota == identity || !IsUsableQuota(_bridge.Codex.Quota)) return;
                 _sendingFirstQuota = identity;
             }
-            Observe(Task.Run(delegate
+            Observe(Task.Run(async delegate
             {
                 try
                 {
-                    if (SendQuotaSlots(identity))
+                    if (await SendQuotaSlotsAsync(identity).ConfigureAwait(false))
                         lock (_gate) if (_awaitingFirstQuota == identity) _awaitingFirstQuota = null;
                 }
                 catch (IOException) { RetryStartup(identity); throw; }
@@ -303,23 +332,29 @@ namespace CodexToolsHost.Paper
             var identity = _bridge.PaperIdentity;
             lock (_gate)
                 if (!IsCurrent(identity)) return Task.FromResult(false);
-            return Task.Run(() => SendQuotaSlots(identity));
+            return Task.Run(() => SendQuotaSlotsAsync(identity));
         }
 
-        private bool SendQuotaSlots(R02DeviceInfo identity)
+        private Task<bool> SendQuotaSlotsAsync(R02DeviceInfo identity)
         {
-            return SendSlots(identity, SlotNumbers.Where(slot => PaperSlots.UsesQuota(PaperSlots.Resolve(_config, slot))));
+            return SendSlotsAsync(identity, SlotNumbers.Where(slot => PaperSlots.UsesQuota(PaperSlots.Resolve(_config, slot))));
         }
 
         internal void QueueSlotUpdate(byte slot)
         {
             var identity = _bridge.PaperIdentity;
-            if (IsCurrent(identity)) Observe(Task.Run(() => SendSlot(identity, slot)));
+            if (IsCurrent(identity)) Observe(Task.Run(() => SendSlotAsync(identity, slot)));
         }
 
         private bool IsCurrent(R02DeviceInfo identity)
         {
             return !_disposed && identity != null && IsReady && _bridge.PaperIdentity == identity;
+        }
+
+        private R02DeviceInfo CurrentIdentity()
+        {
+            var identity = _bridge.PaperIdentity;
+            return IsCurrent(identity) ? identity : null;
         }
 
         private void RetryStartup(R02DeviceInfo identity)
@@ -332,30 +367,33 @@ namespace CodexToolsHost.Paper
             }
         }
 
-        public Task<bool> SyncNoteAsync(string text)
+        public async Task<bool> SyncNoteAsync(string text)
         {
-            var identity = _bridge.PaperIdentity;
-            return Task.Run(delegate
+            var identity = CurrentIdentity();
+            byte[] pixels = PaperRender.Note(text, DateTimeOffset.Now, false);
+            var note = new PaperNoteCache(text ?? "", new PaperFrame(pixels, PaperClient.Crc32(pixels)));
+            await _noteWrite.WaitAsync().ConfigureAwait(false);
+            try
             {
-                lock (_slotWrite)
+                if (_disposed) throw new ObjectDisposedException("PaperSync");
+                lock (_gate) _savingNote = true;
+                var results = await Task.WhenAll(SlotNumbers.Where(slot => PaperSlots.Resolve(_config, slot) == PaperSlotContent.Note)
+                    .Select(slot => _scheduler.QueueAsync(identity, slot, pixels, slot == 2, bypassCooldown: true))).ConfigureAwait(false);
+                if (!results.All(ok => ok)) throw new IOException("便签同步被更新的推送取代，请重试。");
+                lock (_gate) _note = note;
+                return await Task.Run(delegate
                 {
-                    if (_disposed) throw new ObjectDisposedException("PaperSync");
-                    byte[] pixels = PaperRender.Note(text, DateTimeOffset.Now, false);
-                    var note = new PaperNoteCache(text ?? "", new PaperFrame(pixels, PaperClient.Crc32(pixels)));
-                    foreach (byte slot in SlotNumbers.Where(slot => PaperSlots.Resolve(_config, slot) == PaperSlotContent.Note))
-                    {
-                        PaperFrame previous;
-                        lock (_gate) previous = _slots[slot];
-                        if (!SendSlotFrame(identity, slot, previous, pixels, slot == 2))
-                            throw new IOException("墨水屏已断开，请重新连接后再同步便签。");
-                    }
-                    lock (_gate) _note = note;
                     if (_notePath == null) return false;
                     try { note.Save(_notePath); return true; }
                     catch (IOException) { return false; }
                     catch (UnauthorizedAccessException) { return false; }
-                }
-            });
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_gate) _savingNote = false;
+                _noteWrite.Release();
+            }
         }
 
         private void OnIdentification()
@@ -366,9 +404,9 @@ namespace CodexToolsHost.Paper
                 _lastStatisticsSync = null;
                 _awaitingFirstQuota = _bridge.PaperIdentity;
                 _startupRetriesLeft = StartupRetryLimit;
-                Array.Clear(_slots, 0, _slots.Length);
                 _timer.Change(0, RefreshPeriodMs);
             }
+            QueryStatus();
             QueryStartup();
             Observe(TryEndOfDayAsync(false));
         }
@@ -390,6 +428,7 @@ namespace CodexToolsHost.Paper
                 _timer.Dispose();
                 if (_eodTimer != null) _eodTimer.Dispose();
             }
+            _scheduler.Dispose();
         }
     }
 }

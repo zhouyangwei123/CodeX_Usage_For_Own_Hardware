@@ -6,6 +6,8 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -124,7 +126,8 @@ internal static class PaperUiTest
         using (var usage = LayoutUsage(profile))
         using (var updates = new ReleaseUpdateService(new Version(0, 6, 9), Path.Combine(profile, "updates"), true))
         using (var sync = new PaperSync(bridge, usage, profile, config, null))
-        using (var form = new SettingsForm(config, bridge, usage, updates, sync))
+        using (var http = (IDisposable)CreateInternal(typeof(PaperSync).Assembly.GetType("CodexToolsHost.Paper.PaperHttpServer"), config, sync))
+        using (var form = (SettingsForm)CreateInternal(typeof(SettingsForm), config, bridge, usage, updates, sync, http))
         {
             SetQuotaExample(bridge);
             form.StartPosition = FormStartPosition.Manual;
@@ -161,6 +164,7 @@ internal static class PaperUiTest
             var paperSelector = form.Controls.Find("paperPage", true).OfType<ComboBox>().Single();
             CheckStatisticsPreview(form, paperSelector, bridge, usage, profile);
             CheckStage2Controls(form, paperSelector, usage, profile, args[0]);
+            CheckStage3Controls(form, profile, args[0]);
             using (var preview = new Bitmap(form.Width, form.Height))
             {
                 form.DrawToBitmap(preview, new Rectangle(Point.Empty, form.Size));
@@ -208,6 +212,35 @@ internal static class PaperUiTest
         CheckDesktop(config, pixels, args[0]);
         Console.WriteLine("PASS R0.2 configuration migration, independent sizes, two native panels, and upgrade close guard");
         return 0;
+    }
+
+    private static void CheckStage3Controls(SettingsForm form, string profile, string output)
+    {
+        var enabled = form.Controls.Find("paperHttpEnabled", true).OfType<CheckBox>().Single();
+        var port = form.Controls.Find("paperHttpPort", true).OfType<NumericUpDown>().Single();
+        var status = form.Controls.Find("paperHttpStatus", true).OfType<Label>().Single();
+        var apply = form.Controls.Find("paperHttpApplyPort", true).OfType<Button>().Single();
+        var token = form.Controls.Find("paperHttpCopyToken", true).OfType<Button>().Single();
+        var example = form.Controls.Find("paperHttpCopyExample", true).OfType<Button>().Single();
+        if (!enabled.Visible || !enabled.Checked || port.Value != 18432 || !token.Enabled || !example.Enabled)
+            throw new Exception("Local push settings must expose the enabled default, port and both copy actions");
+        enabled.Checked = false;
+        var reserved = new TcpListener(IPAddress.Loopback, 0);
+        reserved.Start();
+        int fixturePort = ((IPEndPoint)reserved.LocalEndpoint).Port;
+        reserved.Stop();
+        port.Value = fixturePort;
+        if (!apply.Enabled) throw new Exception("Changing the number must enable the apply action");
+        apply.PerformClick();
+        var saved = AppConfig.LoadR02(profile);
+        if (saved.PaperHttpEnabled || saved.PaperHttpPort != fixturePort || !status.Text.Contains("已停用"))
+            throw new Exception("HTTP port and disabled state must persist");
+        enabled.Checked = true;
+        if (!status.Text.Contains("127.0.0.1:" + fixturePort) || !status.Text.Contains("运行中"))
+            throw new Exception("HTTP status must show the actual running endpoint");
+        enabled.Checked = false;
+        CheckVisibleActions(form, output, "paper-local-http");
+        Console.WriteLine("PASS local HTTP controls apply a new port, persist enablement and show listener state");
     }
 
     private static void CheckStatisticsPreview(SettingsForm form, ComboBox pages, BridgeService bridge,

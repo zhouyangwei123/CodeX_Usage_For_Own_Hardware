@@ -76,9 +76,14 @@ namespace CodexToolsHost.Paper
 
         public uint SendPage(byte page, byte[] bitmap, bool show)
         {
+            return SendScheduledPage(page, bitmap, show, null);
+        }
+
+        internal uint SendScheduledPage(byte page, byte[] bitmap, bool show, Action ensureConnection)
+        {
             if (page > 2 || (show && page != 2) || bitmap == null || bitmap.Length != PaperRender.ByteCount)
                 throw new ArgumentException("Invalid R0.2 paper page");
-            return SendPayload(page, bitmap, show);
+            return SendPayload(page, bitmap, show, ensureConnection, ensureConnection);
         }
 
         public uint SendStartup(byte[] bitmap, string text)
@@ -90,21 +95,29 @@ namespace CodexToolsHost.Paper
         {
             if (bitmap == null || bitmap.Length != PaperRender.ByteCount)
                 throw new ArgumentException("Invalid R0.2 startup bitmap");
-            byte[] encoded = StartupEncoding.GetBytes(PaperRender.NormalizeStartupText(text));
+            string normalized = PaperRender.NormalizeStartupText(text);
+            byte[] encoded = StartupEncoding.GetBytes(normalized);
             var record = new byte[PaperRender.ByteCount + StartupMetadataBytes];
             Array.Copy(bitmap, record, bitmap.Length);
             record[bitmap.Length] = (byte)encoded.Length;
             Array.Copy(encoded, 0, record, bitmap.Length + 1, encoded.Length);
-            SendPayload(StartupPage, record, false, beforeCommit);
-            return Crc32(bitmap);
+            uint crc = Crc32(bitmap);
+            SendPayload(StartupPage, record, false, beforeCommit, afterCommit: connection =>
+            {
+                lock (_response)
+                    if (!_disposed && _connection == connection) UpdateStartup(normalized, crc);
+            });
+            return crc;
         }
 
-        private uint SendPayload(byte page, byte[] bitmap, bool show, Action beforeCommit = null)
+        private uint SendPayload(byte page, byte[] bitmap, bool show, Action beforeCommit = null,
+            Action beforeBegin = null, Action<int> afterCommit = null)
         {
             lock (_transfer)
             {
                 int connection;
                 lock (_response) connection = _connection;
+                if (beforeBegin != null) beforeBegin();
                 uint crc = Crc32(bitmap);
                 ushort id = ++_transaction;
                 byte[] begin = { page, (byte)(show ? 1 : 0), (byte)id, (byte)(id >> 8), 0, 0, 0, 0 };
@@ -124,6 +137,7 @@ namespace CodexToolsHost.Paper
                 }
                 if (beforeCommit != null) beforeCommit();
                 Exchange(FrameCodec.MsgPaperEnd, BitConverter.GetBytes(id), id, bitmap.Length, connection);
+                if (afterCommit != null) afterCommit(connection);
                 return crc;
             }
         }
@@ -178,8 +192,7 @@ namespace CodexToolsHost.Paper
                         string value = data.Length == 4 ? PaperRender.DefaultStartupText :
                             StartupEncoding.GetString(data, 4, data.Length - 4);
                         uint crc = BitConverter.ToUInt32(data, 0);
-                        if (_startup == null || _startup.ImageCrc != crc || _startup.Text != value)
-                            _startup = new PaperStartupState(value, crc);
+                        UpdateStartup(value, crc);
                     }
                     catch (DecoderFallbackException) { }
                 }
@@ -190,6 +203,12 @@ namespace CodexToolsHost.Paper
                     ThreadMonitor.PulseAll(_response);
                 }
             }
+        }
+
+        private void UpdateStartup(string text, uint crc)
+        {
+            if (_startup == null || _startup.ImageCrc != crc || _startup.Text != text)
+                _startup = new PaperStartupState(text, crc);
         }
 
         private void Reset()
