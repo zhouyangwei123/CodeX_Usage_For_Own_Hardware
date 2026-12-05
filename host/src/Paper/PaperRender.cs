@@ -85,14 +85,6 @@ namespace CodexToolsHost.Paper
             return page.Bytes;
         }
 
-        internal static byte[] FixedImagePlaceholder()
-        {
-            var page = new Canvas();
-            CenterText(page, "固定图片", Size / 2, 73);
-            CenterText(page, "请在设置中选择图片", Size / 2, 102);
-            return page.Bytes;
-        }
-
         public static byte[] Note(string text, DateTimeOffset syncedAt)
         {
             return Note(text, syncedAt, true);

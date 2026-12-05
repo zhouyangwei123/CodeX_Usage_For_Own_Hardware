@@ -6,8 +6,6 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -127,8 +125,7 @@ internal static class PaperUiTest
         using (var usage = LayoutUsage(profile))
         using (var updates = new ReleaseUpdateService(new Version(0, 6, 9), Path.Combine(profile, "updates"), true))
         using (var sync = new PaperSync(bridge, usage, profile, config, null))
-        using (var http = (IDisposable)CreateInternal(typeof(PaperSync).Assembly.GetType("CodexToolsHost.Paper.PaperHttpServer"), config, sync))
-        using (var form = (SettingsForm)CreateInternal(typeof(SettingsForm), config, bridge, usage, updates, sync, http))
+        using (var form = new SettingsForm(config, bridge, usage, updates, sync))
         {
             SetQuotaExample(bridge);
             form.StartPosition = FormStartPosition.Manual;
@@ -165,8 +162,7 @@ internal static class PaperUiTest
             var paperSelector = form.Controls.Find("paperPage", true).OfType<ComboBox>().Single();
             CheckStatisticsPreview(form, paperSelector, bridge, usage, profile);
             CheckStage2Controls(form, paperSelector, usage, profile, args[0]);
-            CheckStage3Controls(form, profile, args[0]);
-            CheckFixedImageControls(form, paperSelector, profile, args[0]);
+            CheckEmbeddedSlotControls(form, paperSelector, usage, bridge, profile);
             using (var preview = new Bitmap(form.Width, form.Height))
             {
                 form.DrawToBitmap(preview, new Rectangle(Point.Empty, form.Size));
@@ -216,35 +212,6 @@ internal static class PaperUiTest
         return 0;
     }
 
-    private static void CheckStage3Controls(SettingsForm form, string profile, string output)
-    {
-        var enabled = form.Controls.Find("paperHttpEnabled", true).OfType<CheckBox>().Single();
-        var port = form.Controls.Find("paperHttpPort", true).OfType<NumericUpDown>().Single();
-        var status = form.Controls.Find("paperHttpStatus", true).OfType<Label>().Single();
-        var apply = form.Controls.Find("paperHttpApplyPort", true).OfType<Button>().Single();
-        var token = form.Controls.Find("paperHttpCopyToken", true).OfType<Button>().Single();
-        var example = form.Controls.Find("paperHttpCopyExample", true).OfType<Button>().Single();
-        if (!enabled.Visible || !enabled.Checked || port.Value != 18432 || !token.Enabled || !example.Enabled)
-            throw new Exception("Local push settings must expose the enabled default, port and both copy actions");
-        enabled.Checked = false;
-        var reserved = new TcpListener(IPAddress.Loopback, 0);
-        reserved.Start();
-        int fixturePort = ((IPEndPoint)reserved.LocalEndpoint).Port;
-        reserved.Stop();
-        port.Value = fixturePort;
-        if (!apply.Enabled) throw new Exception("Changing the number must enable the apply action");
-        apply.PerformClick();
-        var saved = AppConfig.LoadR02(profile);
-        if (saved.PaperHttpEnabled || saved.PaperHttpPort != fixturePort || !status.Text.Contains("已停用"))
-            throw new Exception("HTTP port and disabled state must persist");
-        enabled.Checked = true;
-        if (!status.Text.Contains("127.0.0.1:" + fixturePort) || !status.Text.Contains("运行中"))
-            throw new Exception("HTTP status must show the actual running endpoint");
-        enabled.Checked = false;
-        CheckVisibleActions(form, output, "paper-local-http");
-        Console.WriteLine("PASS local HTTP controls apply a new port, persist enablement and show listener state");
-    }
-
     private static void CheckStatisticsPreview(SettingsForm form, ComboBox pages, BridgeService bridge,
         LocalUsageService usage, string profile)
     {
@@ -252,7 +219,7 @@ internal static class PaperUiTest
         var preview = Descendants(pages.Parent).OfType<PictureBox>().Single();
         if (!toggle.Visible || !toggle.Checked) throw new Exception("The quota preview must expose the saved reset option");
         toggle.Checked = false;
-        using (Bitmap expected = PaperRender.Preview(PaperRender.QuotaDual(bridge.Codex.Quota, null, DateTimeOffset.Now, false)))
+        using (Bitmap expected = PaperRender.Preview(PaperRender.QuotaDual(bridge.Codex.Quota, null, DateTimeOffset.Now, false, usage.Report)))
             CheckPreviewPixels((Bitmap)preview.Image, expected);
         if (AppConfig.LoadR02(profile).PaperShowQuotaReset) throw new Exception("The quota reset option did not persist");
         pages.SelectedIndex = 1;
@@ -264,63 +231,34 @@ internal static class PaperUiTest
         Console.WriteLine("PASS reset visibility updates the live 200 px preview and saved profile, and Page 1 previews the heatmap");
     }
 
-    private static void CheckFixedImageControls(SettingsForm form, ComboBox pages, string profile, string output)
+    private static void CheckEmbeddedSlotControls(SettingsForm form, ComboBox pages, LocalUsageService usage,
+        BridgeService bridge, string profile)
     {
+        string[] removed = { "paperHttpEnabled", "paperHttpPort", "paperHttpCopyToken", "paperHttpCopyExample",
+            "paperImageMode", "paperChooseImage" };
+        if (removed.Any(name => form.Controls.Find(name, true).Length != 0))
+            throw new Exception("Retired push or import controls are still in the paper settings");
         var slot = form.Controls.Find("paperSlot2", true).OfType<ComboBox>().Single();
-        var mode = form.Controls.Find("paperImageMode", true).OfType<ComboBox>().Single();
-        var choose = form.Controls.Find("paperChooseImage", true).OfType<Button>().Single();
         var preview = form.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
-        if (mode.Visible || choose.Visible) throw new Exception("Image controls must be hidden on the quota preview");
-        slot.SelectedItem = "固定图片 / 二维码";
-        if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "image" ||
-            !mode.Visible || !choose.Visible || !choose.Enabled || mode.SelectedIndex != 0 ||
-            !mode.Items.Cast<string>().SequenceEqual(new[] { "二维码自动裁剪（推荐）", "普通图片抖动" }))
-            throw new Exception("Image assignment must open the native preview and enable the QR-first import controls offline");
-        var placeholder = preview.Image;
-        CheckVisibleActions(form, output, "paper-fixed-image");
+        slot.SelectedItem = "微信二维码";
+        if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "wechat_qr")
+            throw new Exception("The QR assignment must persist and open its slot preview");
+        using (var expected = PaperRender.Preview(PaperRender.WeChatQr()))
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
 
-        string path = Path.Combine(output, "synthetic-image.png");
-        using (var bitmap = new Bitmap(80, 80))
-        using (var graphics = Graphics.FromImage(bitmap))
-        {
-            graphics.Clear(Color.White);
-            graphics.FillRectangle(Brushes.Orange, 10, 10, 60, 60);
-            bitmap.Save(path, ImageFormat.Png);
-        }
-        mode.SelectedIndex = 1;
-        object panel = typeof(SettingsForm).GetField("_paperPanel", Instance).GetValue(form);
-        Task import = null;
-        using (var pump = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = form.Location })
-        using (var watchdog = new Timer { Interval = 20 })
-        {
-            var deadline = new Stopwatch();
-            pump.Shown += delegate
-            {
-                import = (Task)panel.GetType().GetMethod("ImportImageAsync", Instance).Invoke(panel, new object[] { path });
-                deadline.Start();
-                watchdog.Start();
-            };
-            watchdog.Tick += delegate
-            {
-                if (import.IsCompleted) pump.DialogResult = DialogResult.OK;
-                else if (deadline.ElapsedMilliseconds >= 5000) pump.DialogResult = DialogResult.Cancel;
-            };
-            if (pump.ShowDialog(form) != DialogResult.OK) throw new TimeoutException("Offline fixed-image import did not finish");
-        }
-        import.GetAwaiter().GetResult();
-        if (ReferenceEquals(placeholder, preview.Image) || !File.Exists(Path.Combine(profile, "paper-image.bin")))
-            throw new Exception("Offline import must refresh the preview and write the local image cache");
-        using (var expected = PaperRender.Preview(PaperGraphics.ImageFrame(File.ReadAllBytes(path), mode: "photo")))
-        {
+        slot.SelectedItem = "今日统计小票";
+        var saved = AppConfig.LoadR02(profile);
+        if (pages.SelectedIndex != 2 || saved.PaperSlot2 != "eod_receipt" || saved.PaperEodStyle != "daily")
+            throw new Exception("The receipt slot must persist independently of the startup style");
+        var now = DateTimeOffset.Now;
+        var summarize = typeof(PaperRender).GetMethod("SummarizeDay", BindingFlags.Static | BindingFlags.NonPublic);
+        var summary = (EndOfDaySummary)summarize.Invoke(null,
+            new object[] { usage.Report, bridge.Codex.Quota, null, now, saved.PaperEodSignoff });
+        using (var expected = PaperRender.Preview(PaperRender.EndOfDayStartup(summary, "receipt")))
             CheckPreviewPixels((Bitmap)preview.Image, expected);
-            pages.SelectedIndex = 0;
-            if (mode.Visible || choose.Visible) throw new Exception("Switching away must hide the image editor");
-            pages.SelectedIndex = 2;
-            CheckPreviewPixels((Bitmap)preview.Image, expected);
-        }
         slot.SelectedItem = "手动便签";
         pages.SelectedIndex = 0;
-        Console.WriteLine("PASS fixed-image slot persists, imports offline and restores the exact 200 px preview when revisited");
+        Console.WriteLine("PASS compact settings preview the exact embedded QR and daily receipt and omit retired controls");
     }
 
     private static void CheckPreviewPixels(Bitmap actual, Bitmap expected)
@@ -335,9 +273,9 @@ internal static class PaperUiTest
     private static void CheckStage2Controls(SettingsForm form, ComboBox pages, LocalUsageService usage, string profile, string output)
     {
         var slots = Enumerable.Range(0, 3).Select(slot => form.Controls.Find("paperSlot" + slot, true).OfType<ComboBox>().Single()).ToArray();
-        string[] choices = { "双平台额度", "70 天热力图", "24 小时热力图", "固定图片 / 二维码", "手动便签", "Webhook" };
+        string[] choices = { "双平台额度", "70 天热力图", "24 小时热力图", "微信二维码", "今日统计小票", "手动便签" };
         if (slots.Any(slot => !slot.Visible || !slot.Items.Cast<string>().SequenceEqual(choices)) ||
-            !slots.Select(slot => (string)slot.SelectedItem).SequenceEqual(new[] { choices[0], choices[1], choices[4] }))
+            !slots.Select(slot => (string)slot.SelectedItem).SequenceEqual(new[] { choices[0], choices[1], choices[5] }))
             throw new Exception("Configured slot controls must offer the six components and display their defaults");
         var preview = form.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
         slots[2].SelectedItem = "24 小时热力图";
@@ -645,14 +583,14 @@ internal static class PaperUiTest
             CheckGeminiFooterUpdates(hud, antigravity);
             CheckFooterUpdates(hud, bridge);
             int editCount = 0;
-            var edit = typeof(QuotaHudForm).GetEvent("PaperNoteEditRequested", Instance);
-            if (edit == null) throw new Exception("Double-clicking the fixed note cannot request the editor");
+            var edit = typeof(QuotaHudForm).GetEvent("PaperStartupOrReceiptRequested", Instance);
+            if (edit == null) throw new Exception("Paper HUD double-click cannot request the settlement view");
             using (var settings = new SettingsForm(config, bridge, null, null, sync))
             {
                 settings.StartPosition = FormStartPosition.Manual;
                 settings.Location = new Point(-24000, -24000);
-                var openEditor = typeof(SettingsForm).GetMethod("ShowPaperNoteEditor", Instance);
-                if (openEditor == null) throw new Exception("Settings cannot open directly into the note editor");
+                var openEditor = typeof(SettingsForm).GetMethod("ShowPaperStartupOrReceiptEditor", Instance);
+                if (openEditor == null) throw new Exception("Settings cannot open directly into the settlement view");
                 Action onEdit = delegate
                 {
                     ++editCount;
@@ -665,36 +603,37 @@ internal static class PaperUiTest
                 {
                     DoubleClickCaption(hud);
                     var tabs = (TabControl)typeof(SettingsForm).GetField("_tabs", Instance).GetValue(settings);
-                    var panel = tabs.SelectedTab.Controls.Cast<Control>().Single();
-                    var editor = (TextBox)panel.GetType().GetField("_note", Instance).GetValue(panel);
-                    var page = (ComboBox)panel.GetType().GetField("_page", Instance).GetValue(panel);
-                    if (editCount != 1 || tabs.SelectedTab.Text != "墨水屏" || page.SelectedIndex != 2 ||
-                        !editor.Focused || editor.Text != "固定便签")
-                        throw new Exception("Double-click did not select the note, restore its text, and focus the editor");
-
-                    editor.Text = "正在编辑";
-                    tabs.SelectedIndex = 0;
-                    DoubleClickCaption(hud);
-                    if (editCount != 2 || !editor.Focused || editor.Text != "正在编辑")
-                        throw new Exception("Reopening the editor must preserve an unsynced draft");
+                    var page = settings.Controls.Find("paperPage", true).OfType<ComboBox>().Single();
+                    var settle = settings.Controls.Find("paperEodSettle", true).OfType<Button>().Single();
+                    var preview = settings.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
+                    if (editCount != 1 || tabs.SelectedTab.Text != "墨水屏" ||
+                        (string)page.SelectedItem != "启动页 · 下班结算" || !settle.Visible ||
+                        preview.Image == null || preview.Image.Size != new Size(200, 200))
+                        throw new Exception("Double-click must select the settlement preview and show its controls");
                     DoubleClickCaption(hud, hud.ClientSize.Width + 10);
-                    if (editCount != 2) throw new Exception("Double-clicking the quota strip opened the note editor");
+                    if (editCount != 1) throw new Exception("Double-clicking the quota strip opened settlement");
 
                     config.QuotaHudStyle = "pixel";
                     RenderNativeHud(hud, null, output, new Size(252, 152), true);
                     DoubleClickCaption(hud);
+                    if (editCount != 1) throw new Exception("Double-clicking the pixel HUD opened settlement");
+
+                    tabs.SelectedIndex = 0;
+                    page.SelectedIndex = 0;
                     config.QuotaHudStyle = "paper";
                     config.PaperHudFollowBoard = true;
                     RenderNativeHud(hud, null, output, new Size(204, 246), true);
                     DoubleClickCaption(hud);
-                    if (editCount != 2) throw new Exception("Double-click opened the note on a non-note panel");
+                    if (editCount != 2 || tabs.SelectedTab.Text != "墨水屏" ||
+                        (string)page.SelectedItem != "启动页 · 下班结算" || !settle.Visible)
+                        throw new Exception("Double-click must open settlement even when following an offline board");
                 }
                 finally
                 {
                     edit.GetRemoveMethod(true).Invoke(hud, new object[] { onEdit });
                 }
             }
-            Console.WriteLine("PASS native note double-click opens the editor, focuses the body and retains the draft");
+            Console.WriteLine("PASS native Paper HUD body double-click opens the settlement preview in both desktop modes");
             config.PaperHudFollowBoard = false;
             CheckGeminiDesktopModes(hud, config, antigravity, output);
             if (geminiReads != 1)

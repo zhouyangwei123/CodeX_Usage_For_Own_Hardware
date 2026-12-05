@@ -9,6 +9,8 @@ namespace CodexToolsHost.Paper
         internal readonly byte[] Pixels;
         internal readonly uint Crc;
 
+        internal PaperFrame(byte[] pixels) : this(pixels, PaperClient.Crc32(pixels)) { }
+
         internal PaperFrame(byte[] pixels, uint crc)
         {
             Pixels = pixels;

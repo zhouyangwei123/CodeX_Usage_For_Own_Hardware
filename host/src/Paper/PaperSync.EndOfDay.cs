@@ -15,16 +15,11 @@ namespace CodexToolsHost.Paper
         private readonly Timer _eodTimer;
         private readonly string _eodPath;
         private PaperNoteCache _endOfDay;
-        private PaperNoteCache _webhookStartup;
         private Task<bool> _autoEndOfDay;
 
         public Task SyncStartupAsync(string text)
         {
-            return WriteStartupAsync(PaperRender.Startup(text), text, false);
-        }
-
-        internal Task WriteStartupAsync(byte[] pixels, string text, bool rememberFrame)
-        {
+            byte[] pixels = PaperRender.Startup(text);
             if (!IsStartupReady) throw new IOException("请连接支持启动页的 R0.2 固件。");
             var identity = _bridge.PaperIdentity;
             text = PaperRender.NormalizeStartupText(text);
@@ -37,7 +32,6 @@ namespace CodexToolsHost.Paper
                     QueryStartup();
                     if (!MatchesStartup(cache, Startup))
                         _bridge.Paper.SendStartup(pixels, text, () => EnsureStartupReady(identity));
-                    lock (_gate) _webhookStartup = rememberFrame ? cache : null;
                     QueryStartup();
                 }
             });
@@ -45,7 +39,7 @@ namespace CodexToolsHost.Paper
 
         internal bool IsRenderedStartup(PaperStartupState state)
         {
-            lock (_gate) return MatchesStartup(_endOfDay, state) || MatchesStartup(_webhookStartup, state);
+            lock (_gate) return MatchesStartup(_endOfDay, state);
         }
 
         private static bool MatchesStartup(PaperNoteCache cache, PaperStartupState startup)

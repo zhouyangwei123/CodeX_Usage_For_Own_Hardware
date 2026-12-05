@@ -18,7 +18,6 @@ namespace CodexToolsHost.UI
         private readonly LocalUsageService _usage;
         private readonly ReleaseUpdateService _updates;
         private readonly PaperSync _paper;
-        private readonly PaperHttpServer _paperHttp;
         private readonly AntigravityQuotaService _antigravity;
         private readonly NotifyIcon _icon;
         private readonly ContextMenuStrip _menu;
@@ -52,8 +51,6 @@ namespace CodexToolsHost.UI
             {
                 _antigravity = new AntigravityQuotaService();
                 _paper = new PaperSync(_bridge, _usage, Path.GetDirectoryName(config.ConfigPath), config, _antigravity);
-                _paperHttp = new PaperHttpServer(config, _paper);
-                _paperHttp.ApplyConfig();
             }
             _updates = new ReleaseUpdateService(typeof(TrayApp).Assembly.GetName().Version,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -187,7 +184,7 @@ namespace CodexToolsHost.UI
             _quotaHud = new QuotaHudForm(_config, _bridge.Codex, _bridge.DeepSeek,
                 delegate { _bridge.RefreshQuota(); }, _bridge, _usage, _paper, _antigravity);
             _quotaHud.ChartExpansionChanged += delegate { UpdateHudMenuChecks(); SyncSettingsHud(); };
-            _quotaHud.PaperNoteEditRequested += OpenPaperNoteEditor;
+            _quotaHud.PaperStartupOrReceiptRequested += OpenPaperStartupOrReceiptEditor;
             if (_config.QuotaHudVisible) _quotaHud.ShowPassive();
             if (_antigravity != null) _antigravity.Start();
             _usage.Start();
@@ -260,7 +257,7 @@ namespace CodexToolsHost.UI
         {
             if (_settingsForm == null || _settingsForm.IsDisposed)
             {
-            _settingsForm = new SettingsForm(_config, _bridge, _usage, _updates, _paper, _paperHttp);
+                _settingsForm = new SettingsForm(_config, _bridge, _usage, _updates, _paper);
                 _settingsForm.HudDisplaySettingsChanged += ApplyHudSettings;
                 _settingsForm.FormClosed += delegate { _settingsForm = null; };
             }
@@ -276,11 +273,11 @@ namespace CodexToolsHost.UI
             _settingsForm.ShowPaperPage();
         }
 
-        private void OpenPaperNoteEditor()
+        private void OpenPaperStartupOrReceiptEditor()
         {
             OpenSettings();
             _settingsForm.Activate();
-            _settingsForm.ShowPaperNoteEditor();
+            _settingsForm.ShowPaperStartupOrReceiptEditor();
         }
 
         private void ToggleQuotaHud()
@@ -352,7 +349,6 @@ namespace CodexToolsHost.UI
             if (_settingsForm != null) { _settingsForm.Dispose(); _settingsForm = null; }
             if (_paper != null)
             {
-                _paperHttp.Dispose();
                 SystemEvents.SessionSwitch -= OnSessionSwitch;
                 SystemEvents.SessionEnding -= OnSessionEnding;
                 _paper.Dispose();

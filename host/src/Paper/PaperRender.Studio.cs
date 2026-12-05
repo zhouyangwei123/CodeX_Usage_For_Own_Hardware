@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using CodexToolsHost.Model;
 using CodexToolsHost.Quota;
@@ -11,9 +12,36 @@ namespace CodexToolsHost.Paper
     {
         private const int StudioLeft = 8, StudioRight = 192;
         private static readonly string[] CompactUnits = { "", "K", "M", "B", "T", "Q", "E" };
+        private static readonly Lazy<byte[]> WeChatQrFrame = new Lazy<byte[]>(LoadWeChatQr);
+
+        public static byte[] WeChatQr()
+        {
+            return (byte[])WeChatQrFrame.Value.Clone();
+        }
+
+        private static byte[] LoadWeChatQr()
+        {
+            using (var stream = typeof(PaperRender).Assembly.GetManifestResourceStream("CodexToolsHost.Paper.WeChatQr"))
+            {
+                if (stream == null || stream.Length != ByteCount)
+                    throw new InvalidDataException("微信二维码资源必须恰好为 5000 字节。");
+                using (var reader = new BinaryReader(stream))
+                {
+                    byte[] pixels = reader.ReadBytes(ByteCount);
+                    if (pixels.Length != ByteCount) throw new EndOfStreamException("微信二维码资源读取不完整。");
+                    return pixels;
+                }
+            }
+        }
 
         public static byte[] QuotaDual(QuotaSnapshot codex, AntigravityQuota antigravity, DateTimeOffset now,
             bool showReset = true)
+        {
+            return QuotaDual(codex, antigravity, now, showReset, null);
+        }
+
+        public static byte[] QuotaDual(QuotaSnapshot codex, AntigravityQuota antigravity, DateTimeOffset now,
+            bool showReset, UsageReport usage)
         {
             codex = codex ?? QuotaSnapshot.EmptyStale();
             var page = new Canvas();
@@ -22,13 +50,45 @@ namespace CodexToolsHost.Paper
             StudioRule(page, 21);
             StudioRule(page, 22);
 
-            DrawQuotaCard(page, "CODEX", 56, 27, CodexWindow(codex, 300), CodexWindow(codex, 10080), showReset);
+            DrawCodexCard(page, CodexWeeklyWindow(codex), showReset, usage, now);
             DashedRule(page, 109);
             DrawQuotaCard(page, "ANTIGRAVITY", 92, 115,
                 antigravity == null ? new QuotaWindow() : new QuotaWindow(PercentPoints(antigravity.FiveHourFraction), antigravity.FiveHourResetsAt),
                 antigravity == null ? new QuotaWindow() : new QuotaWindow(PercentPoints(antigravity.WeeklyFraction), antigravity.WeeklyResetsAt),
                 showReset);
             return page.Bytes;
+        }
+
+        private static void DrawCodexCard(Canvas page, QuotaWindow weekly, bool showReset, UsageReport usage, DateTimeOffset now)
+        {
+            Capsule(page, "CODEX", StudioLeft, 27, 56, 17);
+            if (weekly.Remaining < 20) DrawQuotaWarning(page, weekly, 27);
+            else RightPixelText(page, "7D " + weekly.Text, StudioRight, 27, 2);
+            DrawQuotaRow(page, weekly, 54, false, showReset);
+
+            var daily = DailyTotals(usage != null && !usage.IsImported ? usage : null, now);
+            decimal today = TokensOn(daily, now.LocalDateTime.Date);
+            bool hasActivitySource = usage != null && !usage.IsImported && usage.ActivitySourceAvailable;
+            bool hasRate = hasActivitySource && !usage.ScanFailed && usage.FilesPending == 0 &&
+                now - usage.UpdatedAt <= TimeSpan.FromSeconds(UsageActivity.StaleAfterSeconds);
+            string day = "DAY " + (today > 0 || hasRate ? CompactUsage(today, 2) : "--");
+            string rate = "RATE --";
+            if (hasRate)
+            {
+                DateTimeOffset end;
+                decimal perMinute = ClosedBuckets(usage, now, out end).Sum(tokens => (decimal)tokens) / 60m;
+                rate = "RATE " + CompactUsage(perMinute, 1) + "/M";
+            }
+            PaperPixelFont.Draw(day, StudioLeft, 84, 1, page.Dot);
+            RightPixelText(page, rate, StudioRight, 84);
+        }
+
+        private static string CompactUsage(decimal value, int decimalPlaces)
+        {
+            int unit = 0;
+            while (value >= 999.5m && unit < CompactUnits.Length - 1) { value /= 1000; unit++; }
+            int places = unit == 0 ? 0 : value < 10 ? decimalPlaces : value < 100 ? 1 : 0;
+            return value.ToString(places > 0 ? "0." + new string('#', places) : "0", Invariant) + CompactUnits[unit];
         }
 
         private struct QuotaWindow
@@ -48,15 +108,17 @@ namespace CodexToolsHost.Paper
             }
         }
 
-        private static QuotaWindow CodexWindow(QuotaSnapshot quota, int minutes)
+        internal static bool HasWeeklyCodexQuota(QuotaSnapshot quota)
         {
-            bool primary = minutes == 300;
-            if (quota.PrimaryWindowMinutes == minutes ||
-                (!quota.PrimaryWindowMinutes.HasValue && quota.SecondaryWindowMinutes != minutes &&
-                 (primary || quota.SecondaryWindowMinutes == 300)))
+            return quota != null && !quota.IsStale && CodexWeeklyWindow(quota).Remaining.HasValue;
+        }
+
+        private static QuotaWindow CodexWeeklyWindow(QuotaSnapshot quota)
+        {
+            if (quota.PrimaryWindowMinutes == 10080 ||
+                (!quota.PrimaryWindowMinutes.HasValue && quota.SecondaryWindowMinutes == 300))
                 return new QuotaWindow(quota.PrimaryRemainingPercent, quota.PrimaryResetsAt);
-            if (quota.SecondaryWindowMinutes == minutes ||
-                (!quota.SecondaryWindowMinutes.HasValue && (!primary || quota.PrimaryWindowMinutes == 10080)))
+            if (quota.SecondaryWindowMinutes == 10080 || !quota.SecondaryWindowMinutes.HasValue)
                 return new QuotaWindow(quota.SecondaryRemainingPercent, quota.SecondaryResetsAt);
             return new QuotaWindow();
         }
@@ -73,15 +135,18 @@ namespace CodexToolsHost.Paper
         {
             Capsule(page, name, StudioLeft, top, width, 17);
             if (shortWindow.Remaining < 20 || longWindow.Remaining < 20)
-            {
-                string weekly = "7D " + longWindow.Text;
-                int badgeRight = StudioRight - PaperPixelFont.Measure(weekly, 1) - 8;
-                Capsule(page, "LOW", badgeRight - 25, top + 1, 25, 15);
-                RightPixelText(page, weekly, StudioRight, top + 4);
-            }
+                DrawQuotaWarning(page, longWindow, top);
             else RightPixelText(page, longWindow.Text, StudioRight, top, 2);
             DrawQuotaRow(page, shortWindow, top + 27, true, showReset);
             DrawQuotaRow(page, longWindow, top + 54, false, showReset);
+        }
+
+        private static void DrawQuotaWarning(Canvas page, QuotaWindow weekly, int top)
+        {
+            string text = "7D " + weekly.Text;
+            int badgeRight = StudioRight - PaperPixelFont.Measure(text, 1) - 8;
+            Capsule(page, "LOW", badgeRight - 25, top + 1, 25, 15);
+            RightPixelText(page, text, StudioRight, top + 4);
         }
 
         private static void DrawQuotaRow(Canvas page, QuotaWindow window, int y, bool shortWindow, bool showReset)

@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 using CodexToolsHost.Protocol;
@@ -59,7 +58,6 @@ namespace CodexToolsHost.Model
         private const int PaperConfigVersion = 14;
         private const int PixelProfileVersion = 12;
         internal const string DefaultPaperEodTriggerTime = "18:30";
-        internal const int DefaultPaperHttpPort = 18432;
         internal const int MinPaperHudSize = 200, MaxPaperHudSize = 400;
         private readonly object _saveSync = new object();
         private readonly bool _paperProfile;
@@ -102,9 +100,6 @@ namespace CodexToolsHost.Model
             PaperEodOnLockOrShutdown = true;
             PaperEodSignoff = EndOfDaySummary.DefaultSignoff;
             PaperLastEodDate = PaperPendingEodDate = "";
-            PaperHttpEnabled = paperProfile;
-            PaperHttpPort = DefaultPaperHttpPort;
-            PaperHttpToken = "";
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
             UpdateChecksEnabled = true;
@@ -138,11 +133,6 @@ namespace CodexToolsHost.Model
         internal static int NormalizePaperHudSize(int pixels)
         {
             return Math.Max(MinPaperHudSize, Math.Min(MaxPaperHudSize, pixels));
-        }
-
-        internal static int NormalizePaperHttpPort(int port)
-        {
-            return port >= 1 && port <= 65535 ? port : DefaultPaperHttpPort;
         }
 
         public string ConfigPath { get; private set; }
@@ -182,9 +172,6 @@ namespace CodexToolsHost.Model
         public bool PaperEodOnLockOrShutdown { get; set; }
         public string PaperEodSignoff { get; set; }
         public string PaperLastEodDate { get; set; }
-        public bool PaperHttpEnabled { get; set; }
-        public int PaperHttpPort { get; set; }
-        public string PaperHttpToken { get; private set; }
         // A persisted pre-commit guard survives a lost USB acknowledgement or host exit.
         internal string PaperPendingEodDate { get; set; }
         public bool QuotaHudChartExpanded { get; set; }
@@ -292,13 +279,6 @@ namespace CodexToolsHost.Model
             var config = new AppConfig(Path.Combine(directory, DefaultFileName), true, true);
             config.SerialPort = AutoPort;
             config.ReadExistingFile();
-            if (string.IsNullOrWhiteSpace(config.PaperHttpToken))
-            {
-                var bytes = new byte[16];
-                using (var random = new RNGCryptoServiceProvider()) random.GetBytes(bytes);
-                config.PaperHttpToken = BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
-                config.NeedsSave = true;
-            }
             return config;
         }
 
@@ -379,9 +359,6 @@ namespace CodexToolsHost.Model
                 values["paperEodSignoff"] = PaperRender.NormalizeEndOfDaySignoff(PaperEodSignoff);
                 values["paperLastEodDate"] = NormalizePaperEodDate(PaperLastEodDate);
                 values["paperPendingEodDate"] = NormalizePaperEodDate(PaperPendingEodDate);
-                values["paperHttpEnabled"] = PaperHttpEnabled;
-                values["paperHttpPort"] = NormalizePaperHttpPort(PaperHttpPort);
-                values["paperHttpToken"] = PaperHttpToken;
             }
             values["quotaHudChartExpanded"] = QuotaHudChartExpanded;
             values["usageDisplayScope"] = NormalizeUsageScope(UsageDisplayScope);
@@ -548,9 +525,6 @@ namespace CodexToolsHost.Model
                 PaperEodSignoff = ReadString(values, "paperEodSignoff");
                 PaperLastEodDate = ReadString(values, "paperLastEodDate");
                 PaperPendingEodDate = ReadString(values, "paperPendingEodDate");
-                PaperHttpEnabled = ReadBool(values, "paperHttpEnabled") ?? true;
-                PaperHttpPort = NormalizePaperHttpPort(ReadInt(values, "paperHttpPort") ?? DefaultPaperHttpPort);
-                PaperHttpToken = ReadString(values, "paperHttpToken") ?? "";
                 NormalizePaperStudioSettings();
             }
             QuotaHudChartExpanded = ReadBool(values, "quotaHudChartExpanded") ?? true;

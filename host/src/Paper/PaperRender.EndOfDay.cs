@@ -57,7 +57,7 @@ namespace CodexToolsHost.Paper
             }
             var hourly = HourlyTotals(report != null && !report.IsImported ? report : null, now);
             decimal peak = hourly.Max();
-            var weekly = codex == null ? null : CodexWindow(codex, 10080).Remaining;
+            var weekly = codex == null ? null : CodexWeeklyWindow(codex).Remaining;
             return new EndOfDaySummary(now, input, output, sessions.Count, peak > 0 ? Array.IndexOf(hourly, peak) : -1,
                 hourly.Select(value => (long)Math.Max(0, Math.Min(long.MaxValue, value))).ToArray(),
                 weekly.HasValue ? (int?)RoundToInt(weekly.Value) : null,

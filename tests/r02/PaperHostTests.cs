@@ -20,7 +20,7 @@ using CodexToolsHost.Quota;
 using CodexToolsHost.Tests;
 using CodexToolsHost.Usage;
 
-internal static partial class PaperHostTests
+internal static class PaperHostTests
 {
     internal static readonly DateTimeOffset SampleTime =
         new DateTimeOffset(2026, 11, 28, 13, 24, 0, TimeSpan.FromHours(8));
@@ -91,7 +91,7 @@ internal static partial class PaperHostTests
             CheckEndOfDayFrames(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")));
             CheckStudioConfig(args[0]);
             CheckFullDayUsage(args[0]);
-            CheckStage3Frames(args[0]);
+            CheckEmbeddedQr(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")));
             CheckReleaseAssembly();
         }
         catch (Exception error)
@@ -169,9 +169,7 @@ internal static partial class PaperHostTests
             CheckStatisticsStartup(info, Path.Combine(args[0], "startup-fixture"), true);
             CheckConfiguredSlots(info, args[0]);
             CheckEndOfDayTriggers(info, args[0]);
-            CheckScheduler();
-            CheckPaperHttp(info, args[0]);
-            CheckFixedImageSlots(info, args[0]);
+            CheckQrAndReceiptSlots(info, args[0]);
         }
         catch (Exception error)
         {
@@ -302,21 +300,34 @@ internal static partial class PaperHostTests
         var agy = new AntigravityQuota(.92m, .75m, now.AddHours(1), now.AddDays(3), now, false);
         var low = new QuotaSnapshot(13, 17, shortReset, longReset, now, false, 300, 10080, "");
         var agyLow = new AntigravityQuota(.08m, .64m, null, longReset, now, false);
-        byte[] healthy = PaperRender.QuotaDual(codex, agy, now);
-        byte[] warning = PaperRender.QuotaDual(low, agyLow, now);
+        var quotaUsage = Report(now, new List<UsageActivityEvent> {
+            Activity(now.AddHours(-1).AddMinutes(-5), 1654000, 0),
+            Activity(now.AddMinutes(-5), 160000, 26000),
+            Activity(now.AddSeconds(-30), 9000000, 0)
+        });
+        var todayRow = new UsageRow();
+        Set(todayRow, "Day", now.LocalDateTime.Date);
+        Set(todayRow, "LastActivity", now.AddSeconds(-30));
+        Set(todayRow, "InputTokens", 1420000L);
+        Set(todayRow, "OutputTokens", 420000L);
+        Set(quotaUsage, "Rows", new List<UsageRow> { todayRow }.AsReadOnly());
+        byte[] healthy = PaperRender.QuotaDual(codex, agy, now, true, quotaUsage);
+        byte[] warning = PaperRender.QuotaDual(low, agyLow, now, true, quotaUsage);
         var swapped = new QuotaSnapshot(68, 84, longReset, shortReset, now, false, 10080, 300, "");
+        var lowFiveHour = new QuotaSnapshot(1, 68, now.AddMinutes(30), longReset, now, false, 300, 10080, "");
         var stale = new AntigravityQuota(.92m, .75m, agy.FiveHourResetsAt, agy.WeeklyResetsAt, now.AddMinutes(2), true);
-        Check(healthy.Length == 5000 && healthy.SequenceEqual(PaperRender.QuotaDual(swapped, agy, now)) &&
-            healthy.SequenceEqual(PaperRender.QuotaDual(codex.AsStale(), stale, now.AddMinutes(3))) &&
-            !healthy.SequenceEqual(PaperRender.QuotaDual(codex, agy, now.AddDays(1))),
-            "quota renders explicit window durations, fixed resets and a stable same-day CRC");
+        Check(healthy.Length == 5000 && healthy.SequenceEqual(PaperRender.QuotaDual(swapped, agy, now, true, quotaUsage)) &&
+            healthy.SequenceEqual(PaperRender.QuotaDual(lowFiveHour, agy, now, true, quotaUsage)) &&
+            healthy.SequenceEqual(PaperRender.QuotaDual(codex.AsStale(), stale, now.AddSeconds(10), true, quotaUsage)) &&
+            PaperRender.QuotaDual(codex, agy, now).SequenceEqual(PaperRender.QuotaDual(codex, agy, now, true, null)),
+            "Codex ignores five-hour quota entirely and retains the four-argument API and stable closed-bucket pixels");
         using (Bitmap shown = PaperRender.Preview(healthy))
         using (Bitmap hidden = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, false)))
         using (Bitmap missing = PaperRender.Preview(PaperRender.QuotaDual(codex, null, now)))
         using (Bitmap lowPreview = PaperRender.Preview(warning))
         using (Bitmap threshold = PaperRender.Preview(PaperRender.QuotaDual(codex, new AntigravityQuota(.199m, .64m), now)))
         {
-            Check(BlackPixels(shown, 32, 56, 8, 8) == 48 && BlackPixels(shown, 32, 83, 8, 8) == 64 &&
+            Check(BlackPixels(shown, 32, 56, 8, 8) == 64 && BlackPixels(shown, 32, 82, 135, 2) == 0 &&
                 BlackPixels(shown, 150, 56, 7, 7) > 0 && BlackPixels(hidden, 150, 56, 7, 7) == 0 &&
                 hidden.GetPixel(143, 54).R == 0 && shown.GetPixel(143, 54).R == 255 &&
                 BlackPixels(missing, 32, 144, 70, 9) == 0 && BlackPixels(missing, 32, 171, 70, 9) == 0,
@@ -325,8 +336,27 @@ internal static partial class PaperHostTests
                 BlackPixels(lowPreview, 115, 118, 28, 13) > 0 &&
                 BlackPixels(threshold, 115, 118, 28, 13) > 0 &&
                 BlackPixels(lowPreview, 101, 115, 13, 17) == 0,
-                "LOW badges appear for either window and have a clear gap from the longer platform label");
+                "weekly Codex and five-hour Antigravity warnings have clear badge spacing");
+            Check(TextPixelsMatch(shown, "7D 68%", 192, 27, 2, true) &&
+                TextPixelsMatch(shown, "7D", 8, 55) && TextPixelsMatch(shown, "68%", 139, 55, 1, true) &&
+                TextPixelsMatch(shown, longReset.ToString("MM/dd", CultureInfo.InvariantCulture), 192, 55, 1, true) &&
+                TextPixelsMatch(shown, "DAY 1.84M", 8, 84) && TextPixelsMatch(shown, "RATE 3.1K/M", 192, 84, 1, true) &&
+                TextPixelsMatch(shown, "5H", 8, 143) && TextPixelsMatch(shown, "7D", 8, 170) &&
+                TextPixelsMatch(lowPreview, "7D 17%", 192, 31, 1, true),
+                "quota bitmap has exact Codex weekly, daily and closed-hour values and both Antigravity rows");
         }
+        Set(todayRow, "InputTokens", 12380000L);
+        Set(quotaUsage, "RecentActivity", new List<UsageActivityEvent> { Activity(now.AddMinutes(-5), 5994000, 0) }.AsReadOnly());
+        using (var wide = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, quotaUsage)))
+            Check(TextPixelsMatch(wide, "DAY 12.8M", 8, 84) && TextPixelsMatch(wide, "RATE 99.9K/M", 192, 84, 1, true) &&
+                BlackPixels(wide, 64, 84, 48, 9) == 0, "wide daily and rate labels keep a clear gap");
+        using (var noUsage = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now)))
+        using (var idle = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, Report(now, new List<UsageActivityEvent>()))))
+        using (var small = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true,
+            Report(now, new List<UsageActivityEvent> { Activity(now.AddMinutes(-5), 51000, 0) }))))
+            Check(TextPixelsMatch(noUsage, "DAY --", 8, 84) && TextPixelsMatch(noUsage, "RATE --", 192, 84, 1, true) &&
+                TextPixelsMatch(idle, "RATE 0/M", 192, 84, 1, true) && TextPixelsMatch(small, "RATE 850/M", 192, 84, 1, true),
+                "quota distinguishes unavailable, observed zero and sub-thousand token rates");
 
         var rows = new List<UsageRow>();
         var activity = new List<UsageActivityEvent>();
@@ -380,6 +410,55 @@ internal static partial class PaperHostTests
         return black;
     }
 
+    private static bool TextPixelsMatch(Bitmap image, string text, int x, int y, int scale = 1, bool rightAligned = false)
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var font = typeof(PaperRender).Assembly.GetType("CodexToolsHost.Paper.PaperPixelFont", true);
+        int width = (int)font.GetMethod("Measure", flags).Invoke(null, new object[] { text, scale });
+        var expected = new bool[width, 9 * scale];
+        Action<int, int> setInk = (column, row) => expected[column, row] = true;
+        font.GetMethod("Draw", flags).Invoke(null, new object[] { text, 0, 0, scale, setInk });
+        int left = rightAligned ? x - width : x;
+        for (int row = 0; row < expected.GetLength(1); row++)
+            for (int column = 0; column < width; column++)
+                if ((image.GetPixel(left + column, y + row).R == 0) != expected[column, row]) return false;
+        return true;
+    }
+
+    private static void CheckEmbeddedQr(string output)
+    {
+        var assembly = typeof(PaperRender).Assembly;
+        byte[] frame = PaperRender.WeChatQr();
+        using (Stream stream = assembly.GetManifestResourceStream("CodexToolsHost.Paper.WeChatQr"))
+        using (var reader = new BinaryReader(stream))
+            Check(stream.Length == 5000 && frame.Length == 5000 && frame.SequenceEqual(reader.ReadBytes(5000)) &&
+                frame.Any(value => value != 0) && frame.Any(value => value != 255),
+                "the release EXE contains the exact native 5000-byte WeChat QR frame");
+        byte first = frame[0];
+        frame[0] ^= 255;
+        byte[] fresh = PaperRender.WeChatQr();
+        Check(!ReferenceEquals(frame, fresh) && fresh[0] == first, "QR callers receive a copy of the cached frame");
+        SaveStudioPreview(output, "wechat-qr-embedded", fresh);
+    }
+
+    private static void CheckReleaseAssembly()
+    {
+        var assembly = typeof(PaperRender).Assembly;
+        var removed = new[] { "PaperHttpServer", "PaperGraphics", "PaperImageCache", "PaperScheduler" };
+        Check(removed.All(name => assembly.GetType("CodexToolsHost.Paper." + name) == null) &&
+            !typeof(PaperRender).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                .Any(method => method.Name.StartsWith("Webhook", StringComparison.Ordinal)) &&
+            typeof(PaperSync).GetMethod("SyncFixedImageAsync") == null,
+            "release EXE excludes HTTP push, scheduler, runtime imports and webhook rendering");
+        Check(assembly.GetType("CodexToolsHost.Tests.FakeDeviceLink") == null &&
+            assembly.GetType("CodexToolsHost.Program").GetMethod("RunDevelopmentCheck",
+                BindingFlags.Static | BindingFlags.NonPublic) == null &&
+            assembly.GetReferencedAssemblies().All(reference => reference.Name == "mscorlib" ||
+                reference.Name.StartsWith("System", StringComparison.Ordinal) || reference.Name == "WindowsBase" ||
+                reference.Name.StartsWith("UIAutomation", StringComparison.Ordinal)),
+            "release EXE excludes development checks and retains framework-only assembly references");
+    }
+
     private static void SaveStudioPreview(string output, string name, byte[] frame)
     {
         using (Bitmap one = PaperRender.Preview(frame))
@@ -411,9 +490,9 @@ internal static partial class PaperHostTests
         var hasRound = typeof(PaperRender).GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
         var hasPixel = typeof(PaperRender).Assembly.GetType("CodexToolsHost.Paper.PaperPixelFont")
             .GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
-        Check((EndOfDaySummary.DefaultSignoff + "入出会话次峰值时夜猫爆肝高产专注稳健轻码暂无推送")
+        Check((EndOfDaySummary.DefaultSignoff + "入出会话次峰值时夜猫爆肝高产专注稳健轻码")
                 .All(c => (bool)hasRound.Invoke(null, new object[] { c })) &&
-            "CODING RECEIPT DATE TOTAL TOK IN/OUT SESSIONS (PEAK 15H) CDX / AGY STAMP WEBHOOK 68% 1.84M --"
+            "CODING RECEIPT DATE TOTAL TOK IN/OUT SESSIONS (PEAK 15H) CDX / AGY STAMP 68% 1.84M --"
                 .All(c => (bool)hasPixel.Invoke(null, new object[] { c })), "Stage 2 fixed copy has native pixel glyphs");
         Check(receipt.Length == 5000 && daily.Length == 5000 && !receipt.SequenceEqual(daily) &&
             receipt.SequenceEqual(PaperRender.EndOfDayStartup(new EndOfDaySummary(now.AddMinutes(2), 1420000, 420000, 9, 15, hourly, 68, 92))),
@@ -484,8 +563,8 @@ internal static partial class PaperHostTests
             config.PaperEodOnLockOrShutdown && config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff && config.PaperLastEodDate == "",
             "v13 migrates to v14 with preserved settings and Stage 2 defaults");
         config.PaperSlot0 = "note";
-        config.PaperSlot1 = "webhook";
-        config.PaperSlot2 = "heatmap_24h";
+        config.PaperSlot1 = "wechat_qr";
+        config.PaperSlot2 = "eod_receipt";
         config.PaperEodEnabled = config.PaperEodOnLockOrShutdown = false;
         config.PaperEodStyle = "daily";
         config.PaperEodTriggerTime = "07:05";
@@ -493,8 +572,8 @@ internal static partial class PaperHostTests
         config.PaperLastEodDate = "2026-12-05";
         config.Save();
         config = AppConfig.LoadR02(profile);
-        Check(!config.NeedsSave && config.PaperSlot0 == "note" && config.PaperSlot1 == "webhook" &&
-            config.PaperSlot2 == "heatmap_24h" && !config.PaperEodEnabled && !config.PaperEodOnLockOrShutdown &&
+        Check(!config.NeedsSave && config.PaperSlot0 == "note" && config.PaperSlot1 == "wechat_qr" &&
+            config.PaperSlot2 == "eod_receipt" && !config.PaperEodEnabled && !config.PaperEodOnLockOrShutdown &&
             config.PaperEodStyle == "daily" && config.PaperEodTriggerTime == "07:05" && config.PaperEodSignoff == "继续向前" &&
             config.PaperLastEodDate == "2026-12-05", "v14 persists all slot and end-of-day preferences");
         File.WriteAllText(config.ConfigPath, "{\"configVersion\":14,\"paperSlot2\":\"unknown\",\"paperEodStyle\":\"unknown\"," +
@@ -503,6 +582,13 @@ internal static partial class PaperHostTests
         Check(config.PaperSlot2 == "note" && config.PaperEodStyle == "receipt" && config.PaperEodTriggerTime == "18:30" &&
             config.PaperLastEodDate == "" && config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff,
             "invalid persisted settings recover to usable defaults");
+        File.WriteAllText(config.ConfigPath, "{\"configVersion\":14,\"paperSlot0\":\"image\",\"paperSlot1\":\"webhook\"," +
+            "\"paperHttpEnabled\":true,\"paperHttpPort\":18432,\"paperHttpToken\":\"synthetic-legacy-value\"}");
+        config = AppConfig.LoadR02(profile);
+        config.Save();
+        Check(config.PaperSlot0 == "wechat_qr" && config.PaperSlot1 == "note" &&
+            File.ReadAllText(config.ConfigPath).IndexOf("paperHttp", StringComparison.OrdinalIgnoreCase) < 0,
+            "old image and webhook slots migrate and retired HTTP fields are ignored and omitted on save");
     }
 
     private static void CheckFullDayUsage(string output)
@@ -668,7 +754,7 @@ internal static partial class PaperHostTests
 
                 var now = DateTimeOffset.Now;
                 var fresh = new QuotaSnapshot(87, 68, null, null, now, false, 300, 10080, "");
-                uint expected = PaperClient.Crc32(PaperRender.QuotaDual(fresh, null, now));
+                uint expected = PaperClient.Crc32(PaperRender.QuotaDual(fresh, null, now, true, usage.Report));
                 codex.Publish(fresh);
                 Check(SpinWait.SpinUntil(() => link.HasPage(0, expected), 1800) && !codex.PendingRefresh.IsCompleted,
                     "first usable rate limit updates the board before the rest of the account refresh completes");
@@ -678,11 +764,11 @@ internal static partial class PaperHostTests
                 if (!retry)
                 {
                     Check(antigravity.RefreshNowAsync().Wait(1800) &&
-                        SpinWait.SpinUntil(() => link.HasPage(0, PaperClient.Crc32(PaperRender.QuotaDual(fresh, gemini, now))), 1800),
+                        SpinWait.SpinUntil(() => link.HasPage(0, PaperClient.Crc32(PaperRender.QuotaDual(fresh, gemini, now, true, usage.Report))), 1800),
                         "Page 0 picks up the shared Antigravity quota as soon as it arrives");
                     config.PaperShowQuotaReset = false;
                     Check(sync.RefreshAsync().Wait(1800) &&
-                        link.HasPage(0, PaperClient.Crc32(PaperRender.QuotaDual(fresh, gemini, now, false))),
+                        link.HasPage(0, PaperClient.Crc32(PaperRender.QuotaDual(fresh, gemini, now, false, usage.Report))),
                         "Page 0 sends the configured reset visibility to the board");
                     int page0Transfers = link.PageTransfers(0), page1Transfers = link.PageTransfers(1);
                     Check(sync.RefreshAsync().Wait(1800) && link.PageTransfers(0) == page0Transfers &&
@@ -722,7 +808,7 @@ internal static partial class PaperHostTests
             now = DateTimeOffset.Now;
             Check(sync.Render(0, null, now).SequenceEqual(PaperRender.Heatmap(usage.Report, now, "24h")) &&
                 sync.Render(1, null, now).SequenceEqual(PaperRender.Heatmap(usage.Report, now)) &&
-                sync.Render(2, null, now).SequenceEqual(PaperRender.QuotaDual(quota, null, now)) &&
+                sync.Render(2, null, now).SequenceEqual(PaperRender.QuotaDual(quota, null, now, true, usage.Report)) &&
                 Enumerable.Range(0, 3).All(slot => link.HasPage((byte)slot, PaperClient.Crc32(sync.Render((byte)slot, null, now)))) &&
                 !link.WasShown(2), "legacy token curve and classic quota settings render the daily heatmap and dual quota with show=false");
             config.Save();
@@ -739,7 +825,7 @@ internal static partial class PaperHostTests
             config.PaperSlot1 = "webhook";
             config.PaperSlot2 = "note";
             Check(sync.RefreshAsync().Wait(1800) && link.HasPage(1, PaperClient.Crc32(sync.Render(1, null, now))),
-                "reassigning slots sends the webhook placeholder and switches the note renderer");
+                "the legacy webhook ID reassigned at runtime renders as a note");
             Check(sync.SyncNoteAsync("继续向前").GetAwaiter().GetResult(), "saving a note updates the existing cache file");
             uint note = PaperClient.Crc32(sync.Render(2, null, now));
             Check(link.HasPage(0, note) && link.HasPage(2, note) && !link.WasShown(0) && link.WasShown(2) &&
@@ -749,6 +835,64 @@ internal static partial class PaperHostTests
             int page2 = link.PageTransfers(2);
             Check(sync.SyncNoteAsync("再次继续").GetAwaiter().GetResult() && link.PageTransfers(2) == page2 &&
                 link.HasPage(0, PaperClient.Crc32(sync.Render(0, null, now))), "manual note preserves another component assigned to Page 2");
+        }
+    }
+
+    private static void CheckQrAndReceiptSlots(byte[] info, string output)
+    {
+        string profile = Path.Combine(output, "qr-receipt-fixture-" + Guid.NewGuid().ToString("N"));
+        var config = AppConfig.LoadR02(profile);
+        config.PaperSlot1 = "wechat_qr";
+        config.PaperSlot2 = "eod_receipt";
+        config.PaperEodEnabled = false;
+        config.PaperEodStyle = "daily";
+        var now = DateTimeOffset.Now;
+        var quota = new QuotaSnapshot(90, 68, null, null, now, false, 300, 10080, "");
+        var codex = new DelayedQuotaSource();
+        codex.Publish(quota);
+        codex.FinishRefresh();
+        string sessions = Path.Combine(profile, "sessions");
+        Directory.CreateDirectory(sessions);
+        string log = Path.Combine(sessions, "receipt-fixture.jsonl");
+        File.WriteAllText(log, "");
+        var dailyTokens = new long[24];
+        using (var link = new SimulatedPaperLink(simulatePaperStatus: true))
+        using (var usage = new LocalUsageService(profile))
+        using (var bridge = MockPaperBridge(config, link, codex))
+        using (var sync = new PaperSync(bridge, usage, null, config, null))
+        {
+            bridge.Start();
+            // Dynamic slots must also work on firmware without the optional startup page.
+            link.EmitInfo(info.Take(36).ToArray());
+            Check(SpinWait.SpinUntil(() => sync.LastStatisticsSync.HasValue, 1800) &&
+                link.HasPage(1, PaperClient.Crc32(PaperRender.WeChatQr())) && !sync.IsStartupReady,
+                "the slot sends the embedded QR on a simulated R0.2 without startup support");
+            int before = link.PageTransfers(2);
+            link.ReportSelection(2);
+            now = DateTimeOffset.Now;
+            string timestamp = now.ToString("o", CultureInfo.InvariantCulture);
+            File.WriteAllLines(log, new[] {
+                "{\"timestamp\":\"" + timestamp + "\",\"type\":\"session_meta\",\"payload\":{\"id\":\"receipt-fixture\"}}",
+                "{\"timestamp\":\"" + timestamp + "\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"," +
+                    "\"info\":{\"total_token_usage\":{\"input_tokens\":120000,\"output_tokens\":30000}}}}"
+            });
+            dailyTokens[now.Hour] = 150000;
+            var receipt = PaperRender.EndOfDayStartup(
+                new EndOfDaySummary(now, 120000, 30000, 1, now.Hour, dailyTokens, 68), "receipt");
+            Check(sync.RefreshAsync().Wait(1800) && usage.Report.Totals.TotalTokens == 150000,
+                "refresh scans the newly written receipt usage fixture");
+            Check(sync.Render(2, null, now).SequenceEqual(receipt), "the receipt preview matches today's usage and weekly quota");
+            Check(link.PageTransfers(2) == before + 1 && link.HasPage(2, PaperClient.Crc32(receipt)) &&
+                !link.WasShown(2) && link.PageTransfers(PaperClient.StartupPage) == 0,
+                "the selected side-key slot receives today's receipt independently of the startup page");
+            Check(link.HasPage(0, PaperClient.Crc32(PaperRender.QuotaDual(quota, null, DateTimeOffset.Now, true, usage.Report))),
+                "Page 0 receives the quota card with the current local usage report");
+            int writes = link.PageTransfers(2);
+            Check(sync.RefreshAsync().Wait(1800) && link.PageTransfers(2) == writes,
+                "matching CRC skips a rewrite while the receipt is selected");
+            link.ReportSelection(2, fault: true);
+            Check(sync.RefreshAsync().Wait(1800) && link.PageTransfers(2) == writes + 1,
+                "display fault allows the selected receipt to be retried");
         }
     }
 

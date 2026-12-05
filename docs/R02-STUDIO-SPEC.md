@@ -1,5 +1,7 @@
 # B-EPAPER-R02 上位机三阶段扩展设计与实现规范
 
+> 本文记录 R0.2 Studio 的初版设计。当前槽位、额度卡及验证结果见 [Stage 5 验证记录](R02-STAGE5-VERIFICATION.md)。
+
 本规范面向 `CodeX_Usage_For_Own_Hardware`（基于 `v0.6.16` / `feat/epaper-r02-pixel`），在**不修改 R0.2 固件**的前提下，通过上位机完成三阶段能力升级。
 
 ---

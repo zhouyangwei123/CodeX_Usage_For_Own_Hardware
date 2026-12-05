@@ -76,10 +76,10 @@ namespace CodexToolsHost.Paper
 
         public uint SendPage(byte page, byte[] bitmap, bool show)
         {
-            return SendScheduledPage(page, bitmap, show, null);
+            return SendPage(page, bitmap, show, null);
         }
 
-        internal uint SendScheduledPage(byte page, byte[] bitmap, bool show, Action ensureConnection)
+        internal uint SendPage(byte page, byte[] bitmap, bool show, Action ensureConnection)
         {
             if (page > 2 || (show && page != 2) || bitmap == null || bitmap.Length != PaperRender.ByteCount)
                 throw new ArgumentException("Invalid R0.2 paper page");

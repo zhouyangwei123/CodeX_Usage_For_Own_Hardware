@@ -1,5 +1,7 @@
 # R0.2 Stage 2 verification
 
+For the current slot options and release checks, see the [Stage 5 verification](R02-STAGE5-VERIFICATION.md).
+
 Run from the repository root in PowerShell.
 
 ```powershell

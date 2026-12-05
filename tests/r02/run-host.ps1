@@ -12,7 +12,6 @@ foreach ($case in @('PaperHostTests', 'PaperUiTest')) {
     $fixtures = @()
     if ($case -eq 'PaperHostTests') {
         $fixtures += Join-Path $repo 'host\src\Tests\FakeSources.cs'
-        $fixtures += Join-Path $PSScriptRoot 'PaperHostTests.Stage3.cs'
     }
     & $csc /nologo /warnaserror+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
         "/r:$out\CodexToolsHost.exe" "/out:$out\$case.exe" "$PSScriptRoot\$case.cs" $fixtures

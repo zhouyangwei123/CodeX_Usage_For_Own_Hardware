@@ -6,6 +6,11 @@ $IconPath = Join-Path $Root 'assets\CodexToolsHost.ico'
 if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
     throw "应用图标资源不存在: $IconPath"
 }
+$WeChatQrPath = Join-Path $Root 'assets\wechat-qr.bin'
+if (-not (Test-Path -LiteralPath $WeChatQrPath -PathType Leaf) -or
+    (Get-Item -LiteralPath $WeChatQrPath).Length -ne 5000) {
+    throw "微信二维码资源必须存在且恰好为 5000 字节: $WeChatQrPath"
+}
 $Csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path -LiteralPath $Csc)) {
     $Csc = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -60,6 +65,7 @@ $Resources = @($LhmDlls | ForEach-Object {
 })
 $Resources += "/resource:$(Join-Path $Root 'assets\round16.bin.gz'),CodexToolsHost.Paper.Round16"
 $Resources += "/resource:$(Join-Path $Root 'assets\round16-OFL.txt'),CodexToolsHost.Notices.Round16.txt"
+$Resources += "/resource:$WeChatQrPath,CodexToolsHost.Paper.WeChatQr"
 $NoticePath = Join-Path $Root 'THIRD-PARTY-NOTICES.md'
 if (Test-Path -LiteralPath $NoticePath -PathType Leaf) {
     $Resources += "/resource:$NoticePath,CodexToolsHost.Notices.ThirdParty.md"

@@ -70,9 +70,8 @@ namespace CodexToolsHost.UI
         private bool ShowsGemini { get { return _bridge.UsesPaper && _antigravity != null && (IsPaper || IsPixel || _usage != null); } }
         private PaperFrame _paperFrame;
         private string _paperMessage;
-        private bool _paperShowsNote;
 
-        internal event Action PaperNoteEditRequested;
+        internal event Action PaperStartupOrReceiptRequested;
 
         public QuotaHudForm(AppConfig config, ICodexStatusSource source,
             IDeepSeekSource apiSource, Action refreshAction, BridgeService bridge)
@@ -417,10 +416,10 @@ namespace CodexToolsHost.UI
             if (message.Msg == WM_NCLBUTTONDBLCLK)
             {
                 /* HTCAPTION 用于拖动，但不能把双击转成系统最大化/全屏动作。 */
-                var editNote = PaperNoteEditRequested;
-                if (!_shutdown && IsPaper && _paperShowsNote && editNote != null &&
+                var openReceipt = PaperStartupOrReceiptRequested;
+                if (!_shutdown && IsPaper && openReceipt != null &&
                     PaperHudRenderer.PanelBounds(ClientSize).Contains(PointToClient(ScreenPoint(message.LParam))))
-                    editNote();
+                    openReceipt();
                 message.Result = IntPtr.Zero;
                 return;
             }
@@ -769,15 +768,13 @@ namespace CodexToolsHost.UI
                 bool ready = _paper.IsReady;
                 if (ready) _paper.QueryStatus();
                 var status = ready ? _paper.Status : null;
-                _paperShowsNote = status != null && status.Rendered == 2 && !status.DisplayFault;
                 frame = _paper.GetFollowFrame(status, out message);
             }
             else
             {
-                _paperShowsNote = true;
                 var note = _paper.Note;
                 frame = note == null ? null : note.Frame;
-                message = note == null ? "还没有桌面便签\n双击编辑" : null;
+                message = note == null ? "还没有桌面便签\n双击查看结算" : null;
             }
             if (_paperFrame == frame && _paperMessage == message) return false;
             _paperFrame = frame;
