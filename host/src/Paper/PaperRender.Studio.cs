@@ -12,6 +12,16 @@ namespace CodexToolsHost.Paper
         private const int StudioLeft = 8, StudioRight = 192;
         private static readonly string[] CompactUnits = { "", "K", "M", "B", "T", "Q", "E" };
 
+        internal static byte[] WebhookPlaceholder()
+        {
+            var page = new Canvas();
+            Capsule(page, "WEBHOOK", 8, 6, 62, 17);
+            StudioRule(page, 33);
+            StudioRule(page, 34);
+            CenterText(page, "暂无推送", 100, 91);
+            return page.Bytes;
+        }
+
         public static byte[] QuotaDual(QuotaSnapshot codex, AntigravityQuota antigravity, DateTimeOffset now,
             bool showReset = true)
         {
@@ -272,11 +282,11 @@ namespace CodexToolsHost.Paper
             }
         }
 
-        private static string Compact(decimal value)
+        private static string Compact(decimal value, int decimalPlaces = 1)
         {
             int unit = 0;
             while (value >= 999.5m && unit < CompactUnits.Length - 1) { value /= 1000; unit++; }
-            return value.ToString(unit > 0 && value < 10 ? "0.#" : "0", Invariant) + CompactUnits[unit];
+            return value.ToString(unit > 0 && value < 10 ? "0." + new string('#', decimalPlaces) : "0", Invariant) + CompactUnits[unit];
         }
 
         private static void RightMetrics(Canvas page, string leftLabel, string leftValue, string rightLabel, string rightValue, int y)
@@ -304,13 +314,18 @@ namespace CodexToolsHost.Paper
 
         private static void Capsule(Canvas page, string label, int x, int y, int width, int height)
         {
+            FillCapsule(page, x, y, width, height);
+            PaperPixelFont.Draw(label, x + (width - PaperPixelFont.Measure(label, 1)) / 2,
+                y + (height - PaperPixelFont.Height) / 2, 1, page.WhiteDot);
+        }
+
+        private static void FillCapsule(Canvas page, int x, int y, int width, int height)
+        {
             for (int row = 0; row < height; row++)
             {
                 int inset = Math.Max(0, 3 - Math.Min(row, height - row - 1));
                 page.Rule(x + inset, x + width - 1 - inset, y + row);
             }
-            PaperPixelFont.Draw(label, x + (width - PaperPixelFont.Measure(label, 1)) / 2,
-                y + (height - PaperPixelFont.Height) / 2, 1, page.WhiteDot);
         }
 
         private static void Frame(Canvas page, int x, int y, int width, int height)

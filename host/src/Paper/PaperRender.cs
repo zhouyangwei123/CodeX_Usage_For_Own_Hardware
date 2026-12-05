@@ -87,6 +87,11 @@ namespace CodexToolsHost.Paper
 
         public static byte[] Note(string text, DateTimeOffset syncedAt)
         {
+            return Note(text, syncedAt, true);
+        }
+
+        internal static byte[] Note(string text, DateTimeOffset syncedAt, bool showSyncTime)
+        {
             var lines = new List<string>();
             foreach (string paragraph in (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
             {
@@ -108,13 +113,18 @@ namespace CodexToolsHost.Paper
             }
             var page = new Canvas();
             page.Text("便签", Left, 12);
-            page.RightText(Time(syncedAt, "MM/dd HH:mm"), Right, 12);
+            page.RightText(Time(syncedAt, showSyncTime ? "MM/dd HH:mm" : "MM/dd"), Right, 12);
             page.Rule(Left, Right - 1, 42);
             for (int i = 0; i < lines.Count; i++) page.Text(lines[i], Left, 55 + i * 25);
             return page.Bytes;
         }
 
         public static byte[] Quota(QuotaSnapshot data, DateTimeOffset now)
+        {
+            return Quota(data, now, true, true);
+        }
+
+        internal static byte[] Quota(QuotaSnapshot data, DateTimeOffset now, bool showReset, bool showObservation)
         {
             data = data ?? QuotaSnapshot.EmptyStale();
             bool secondary = data.SecondaryWindowMinutes == 10080 ||
@@ -135,11 +145,18 @@ namespace CodexToolsHost.Paper
             }
             else page.Text(number, Left, 38, 6);
             page.Rule(Left, Right - 1, 145);
-            page.Text("重置", Left, 153);
-            page.RightText(reset.HasValue ? Time(reset.Value, "MM/dd HH:mm") : "--", Right, 153);
-            page.Text("更新", Left, 175);
-            string observed = data.ObservedAt == DateTimeOffset.MinValue ? "--" : Time(data.ObservedAt, "HH:mm");
-            page.RightText(data.IsStale && observed != "--" ? "过期 " + observed : observed, Right, 175);
+            if (showReset)
+            {
+                page.Text("重置", Left, 153);
+                page.RightText(reset.HasValue ? Time(reset.Value, "MM/dd HH:mm") : "--", Right, 153);
+            }
+            if (showObservation)
+            {
+                page.Text("更新", Left, 175);
+                string observed = data.ObservedAt == DateTimeOffset.MinValue ? "--" : Time(data.ObservedAt, "HH:mm");
+                page.RightText(data.IsStale && observed != "--" ? "过期 " + observed : observed, Right, 175);
+            }
+            else if (data.IsStale && remaining.HasValue) page.Text("过期", Left, 175);
             return page.Bytes;
         }
 
@@ -161,6 +178,11 @@ namespace CodexToolsHost.Paper
 
         public static byte[] Curve(UsageReport report, DateTimeOffset now)
         {
+            return Curve(report, now, false);
+        }
+
+        internal static byte[] Curve(UsageReport report, DateTimeOffset now, bool relativeLabels)
+        {
             DateTimeOffset end;
             long[] values = ClosedBuckets(report, now, out end);
             UsageActivitySnapshot availability = UsageActivity.Create(report, now);
@@ -181,9 +203,18 @@ namespace CodexToolsHost.Paper
                 page.Text(availability.Status, 64, 92);
             else
                 Plot(page, values, top, divisor);
-            page.Text(Time(end.AddHours(-1), "HH:mm"), 32, 142);
-            page.Text(Time(end.AddMinutes(-30), "HH:mm"), 91, 142);
-            page.RightText(Time(end, "HH:mm"), Right, 142);
+            if (relativeLabels)
+            {
+                PaperPixelFont.Draw("-60M", 32, 146, 1, page.Dot);
+                PaperPixelFont.Draw("-30M", 97, 146, 1, page.Dot);
+                RightPixelText(page, "0M", Right, 146);
+            }
+            else
+            {
+                page.Text(Time(end.AddHours(-1), "HH:mm"), 32, 142);
+                page.Text(Time(end.AddMinutes(-30), "HH:mm"), 91, 142);
+                page.RightText(Time(end, "HH:mm"), Right, 142);
+            }
             page.Rule(Left, Right - 1, 165);
             page.Text("合计", Left, 173);
             string totalText = total >= 10000 ? (total / 10000.0).ToString("0.#", Invariant) + " 万" : total.ToString(Invariant);
@@ -329,7 +360,7 @@ namespace CodexToolsHost.Paper
                 foreach (char character in value) width += GlyphFor(character).Width;
                 Text(value, x - width, y);
             }
-            public void Text(string value, int x, int y, int scale = 1)
+            public void Text(string value, int x, int y, int scale = 1, bool white = false)
             {
                 foreach (char character in value)
                 {
@@ -338,7 +369,8 @@ namespace CodexToolsHost.Paper
                         for (int col = 0; col < glyph.Width; ++col)
                             if ((glyph.Bits[row * 2 + col / 8] & (128 >> (col % 8))) != 0)
                                 for (int dy = 0; dy < scale; ++dy)
-                                    Rule(x + col * scale, x + (col + 1) * scale - 1, y + row * scale + dy);
+                                    for (int dx = 0; dx < scale; dx++)
+                                        Pixel(x + col * scale + dx, y + row * scale + dy, !white);
                     x += glyph.Width * scale;
                 }
             }

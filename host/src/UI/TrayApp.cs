@@ -1,6 +1,7 @@
 ﻿using System;
 using System.IO;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
 using CodexToolsHost.Paper;
@@ -139,6 +140,11 @@ namespace CodexToolsHost.UI
             }
             if (migrationItem != null) menu.Items.Insert(1, migrationItem);
             _icon.ContextMenuStrip = menu;
+            if (_paper != null)
+            {
+                SystemEvents.SessionSwitch += OnSessionSwitch;
+                SystemEvents.SessionEnding += OnSessionEnding;
+            }
 
             menu.Opening += delegate { UpdateHudMenuChecks(); };
             _icon.DoubleClick += delegate { SafeInvoke(OpenSettings); };
@@ -341,11 +347,31 @@ namespace CodexToolsHost.UI
             if (_servicesDisposed) return;
             _servicesDisposed = true;
             if (_settingsForm != null) { _settingsForm.Dispose(); _settingsForm = null; }
-            if (_paper != null) _paper.Dispose();
+            if (_paper != null)
+            {
+                SystemEvents.SessionSwitch -= OnSessionSwitch;
+                SystemEvents.SessionEnding -= OnSessionEnding;
+                _paper.Dispose();
+            }
             if (_antigravity != null) _antigravity.Dispose();
             _usage.Dispose();
             _updates.Changed -= OnUpdateChanged;
             _updates.Dispose();
+        }
+
+        private async void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason != SessionSwitchReason.SessionLock) return;
+            try { await _paper.TryEndOfDayAsync(true).ConfigureAwait(false); }
+            catch (Exception) { /* A failed background write must not interrupt locking Windows. */ }
+        }
+
+        private void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            // Windows may terminate the process as soon as the session-ending handler returns.
+            // Give an eligible transfer a bounded opportunity to finish and persist its result.
+            try { _paper.TryEndOfDayAsync(true).Wait(TimeSpan.FromSeconds(4)); }
+            catch (AggregateException) { }
         }
 
         private void OnUpdateChanged()

@@ -83,6 +83,11 @@ namespace CodexToolsHost.Paper
 
         public uint SendStartup(byte[] bitmap, string text)
         {
+            return SendStartup(bitmap, text, null);
+        }
+
+        internal uint SendStartup(byte[] bitmap, string text, Action beforeCommit)
+        {
             if (bitmap == null || bitmap.Length != PaperRender.ByteCount)
                 throw new ArgumentException("Invalid R0.2 startup bitmap");
             byte[] encoded = StartupEncoding.GetBytes(PaperRender.NormalizeStartupText(text));
@@ -90,11 +95,11 @@ namespace CodexToolsHost.Paper
             Array.Copy(bitmap, record, bitmap.Length);
             record[bitmap.Length] = (byte)encoded.Length;
             Array.Copy(encoded, 0, record, bitmap.Length + 1, encoded.Length);
-            SendPayload(StartupPage, record, false);
+            SendPayload(StartupPage, record, false, beforeCommit);
             return Crc32(bitmap);
         }
 
-        private uint SendPayload(byte page, byte[] bitmap, bool show)
+        private uint SendPayload(byte page, byte[] bitmap, bool show, Action beforeCommit = null)
         {
             lock (_transfer)
             {
@@ -117,6 +122,7 @@ namespace CodexToolsHost.Paper
                     offset += count;
                     Exchange(FrameCodec.MsgPaperData, chunk, id, offset, connection);
                 }
+                if (beforeCommit != null) beforeCommit();
                 Exchange(FrameCodec.MsgPaperEnd, BitConverter.GetBytes(id), id, bitmap.Length, connection);
                 return crc;
             }

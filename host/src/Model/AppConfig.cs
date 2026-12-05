@@ -7,6 +7,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 using CodexToolsHost.Protocol;
 using CodexToolsHost.Mijia;
+using CodexToolsHost.Paper;
 
 namespace CodexToolsHost.Model
 {
@@ -54,8 +55,9 @@ namespace CodexToolsHost.Model
         public const string DefaultFileName = "CodexToolsHost.json";
         public const string AutoPort = "auto";
         private const int StandardConfigVersion = 11;
-        private const int PaperConfigVersion = 13;
+        private const int PaperConfigVersion = 14;
         private const int PixelProfileVersion = 12;
+        internal const string DefaultPaperEodTriggerTime = "18:30";
         internal const int MinPaperHudSize = 200, MaxPaperHudSize = 400;
         private readonly object _saveSync = new object();
         private readonly bool _paperProfile;
@@ -89,6 +91,15 @@ namespace CodexToolsHost.Model
             QuotaHudStyle = "pixel";
             PaperHudSizePixels = MinPaperHudSize;
             PaperShowQuotaReset = true;
+            PaperSlot0 = PaperSlots.Id(PaperSlotContent.QuotaDual);
+            PaperSlot1 = PaperSlots.Id(PaperSlotContent.Heatmap70d);
+            PaperSlot2 = PaperSlots.Id(PaperSlotContent.Note);
+            PaperEodEnabled = true;
+            PaperEodStyle = "receipt";
+            PaperEodTriggerTime = DefaultPaperEodTriggerTime;
+            PaperEodOnLockOrShutdown = true;
+            PaperEodSignoff = EndOfDaySummary.DefaultSignoff;
+            PaperLastEodDate = PaperPendingEodDate = "";
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
             UpdateChecksEnabled = true;
@@ -152,12 +163,71 @@ namespace CodexToolsHost.Model
         public bool PaperHudFollowBoard { get; set; }
         public int PaperHudSizePixels { get; set; }
         public bool PaperShowQuotaReset { get; set; }
+        public string PaperSlot0 { get; set; }
+        public string PaperSlot1 { get; set; }
+        public string PaperSlot2 { get; set; }
+        public bool PaperEodEnabled { get; set; }
+        public string PaperEodStyle { get; set; }
+        public string PaperEodTriggerTime { get; set; }
+        public bool PaperEodOnLockOrShutdown { get; set; }
+        public string PaperEodSignoff { get; set; }
+        public string PaperLastEodDate { get; set; }
+        // A persisted pre-commit guard survives a lost USB acknowledgement or host exit.
+        internal string PaperPendingEodDate { get; set; }
         public bool QuotaHudChartExpanded { get; set; }
         public string UsageDisplayScope { get; set; }
         public bool UpdateChecksEnabled { get; set; }
         public int? QuotaHudX { get; set; }
         public int? QuotaHudY { get; set; }
         public MijiaSettings Mijia { get; set; }
+
+        internal string GetPaperSlot(byte slot)
+        {
+            switch (slot)
+            {
+                case 0: return PaperSlot0;
+                case 1: return PaperSlot1;
+                case 2: return PaperSlot2;
+                default: throw new ArgumentOutOfRangeException("slot");
+            }
+        }
+
+        internal void SetPaperSlot(byte slot, string id)
+        {
+            switch (slot)
+            {
+                case 0: PaperSlot0 = id; break;
+                case 1: PaperSlot1 = id; break;
+                case 2: PaperSlot2 = id; break;
+                default: throw new ArgumentOutOfRangeException("slot");
+            }
+        }
+
+        internal static TimeSpan PaperEodTime(string value)
+        {
+            DateTime time;
+            return DateTime.TryParseExact(value, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out time)
+                ? time.TimeOfDay : TimeSpan.FromMinutes(18 * 60 + 30);
+        }
+
+        internal static string NormalizePaperEodStyle(string value) { return value == "daily" ? "daily" : "receipt"; }
+
+        private static string NormalizePaperEodDate(string value)
+        {
+            DateTime date;
+            return DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)
+                ? value : "";
+        }
+
+        private void NormalizePaperStudioSettings()
+        {
+            for (byte slot = 0; slot < PaperSlots.Count; slot++) SetPaperSlot(slot, PaperSlots.Id(PaperSlots.Resolve(this, slot)));
+            PaperEodStyle = NormalizePaperEodStyle(PaperEodStyle);
+            PaperEodTriggerTime = PaperEodTime(PaperEodTriggerTime).ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+            PaperEodSignoff = PaperRender.NormalizeEndOfDaySignoff(PaperEodSignoff);
+            PaperLastEodDate = NormalizePaperEodDate(PaperLastEodDate);
+            PaperPendingEodDate = NormalizePaperEodDate(PaperPendingEodDate);
+        }
 
         public static string[] BindingKeys = new string[]
         {
@@ -217,6 +287,23 @@ namespace CodexToolsHost.Model
             lock (_saveSync) SaveCore();
         }
 
+        internal void SavePaperEodDate(string day, bool pending)
+        {
+            lock (_saveSync)
+            {
+                string previousPending = PaperPendingEodDate;
+                if (!pending) PaperLastEodDate = day;
+                PaperPendingEodDate = pending ? day : "";
+                try { SaveCore(); }
+                catch
+                {
+                    // Keep a confirmed write protected in memory even if the final save fails.
+                    if (pending) PaperPendingEodDate = previousPending;
+                    throw;
+                }
+            }
+        }
+
         private void SaveCore()
         {
             ConfigVersion = _paperProfile ? PaperConfigVersion : StandardConfigVersion;
@@ -263,6 +350,15 @@ namespace CodexToolsHost.Model
                 values["paperHudFollowBoard"] = PaperHudFollowBoard;
                 values["paperHudSizePixels"] = PaperHudSizePixels;
                 values["paperShowQuotaReset"] = PaperShowQuotaReset;
+                for (byte slot = 0; slot < PaperSlots.Count; slot++)
+                    values["paperSlot" + slot] = PaperSlots.Id(PaperSlots.Resolve(this, slot));
+                values["paperEodEnabled"] = PaperEodEnabled;
+                values["paperEodStyle"] = NormalizePaperEodStyle(PaperEodStyle);
+                values["paperEodTriggerTime"] = PaperEodTime(PaperEodTriggerTime).ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+                values["paperEodOnLockOrShutdown"] = PaperEodOnLockOrShutdown;
+                values["paperEodSignoff"] = PaperRender.NormalizeEndOfDaySignoff(PaperEodSignoff);
+                values["paperLastEodDate"] = NormalizePaperEodDate(PaperLastEodDate);
+                values["paperPendingEodDate"] = NormalizePaperEodDate(PaperPendingEodDate);
             }
             values["quotaHudChartExpanded"] = QuotaHudChartExpanded;
             values["usageDisplayScope"] = NormalizeUsageScope(UsageDisplayScope);
@@ -419,6 +515,17 @@ namespace CodexToolsHost.Model
                 PaperHudFollowBoard = ReadBool(values, "paperHudFollowBoard") ?? false;
                 PaperHudSizePixels = NormalizePaperHudSize(ReadInt(values, "paperHudSizePixels") ?? PaperHudSizePixels);
                 PaperShowQuotaReset = ReadBool(values, "paperShowQuotaReset") ?? true;
+                PaperSlot0 = ReadString(values, "paperSlot0");
+                PaperSlot1 = ReadString(values, "paperSlot1");
+                PaperSlot2 = ReadString(values, "paperSlot2");
+                PaperEodEnabled = ReadBool(values, "paperEodEnabled") ?? true;
+                PaperEodStyle = ReadString(values, "paperEodStyle");
+                PaperEodTriggerTime = ReadString(values, "paperEodTriggerTime");
+                PaperEodOnLockOrShutdown = ReadBool(values, "paperEodOnLockOrShutdown") ?? true;
+                PaperEodSignoff = ReadString(values, "paperEodSignoff");
+                PaperLastEodDate = ReadString(values, "paperLastEodDate");
+                PaperPendingEodDate = ReadString(values, "paperPendingEodDate");
+                NormalizePaperStudioSettings();
             }
             QuotaHudChartExpanded = ReadBool(values, "quotaHudChartExpanded") ?? true;
             UsageDisplayScope = NormalizeUsageScope(ReadString(values, "usageDisplayScope"));

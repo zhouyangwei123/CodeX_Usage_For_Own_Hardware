@@ -160,6 +160,7 @@ internal static class PaperUiTest
             Application.DoEvents();
             var paperSelector = form.Controls.Find("paperPage", true).OfType<ComboBox>().Single();
             CheckStatisticsPreview(form, paperSelector, bridge, usage, profile);
+            CheckStage2Controls(form, paperSelector, usage, profile, args[0]);
             using (var preview = new Bitmap(form.Width, form.Height))
             {
                 form.DrawToBitmap(preview, new Rectangle(Point.Empty, form.Size));
@@ -235,6 +236,63 @@ internal static class PaperUiTest
             for (int x = 0; x < actual.Width; x++)
                 if (actual.GetPixel(x, y) != expected.GetPixel(x, y))
                     throw new Exception("Settings preview differs from the paper renderer");
+    }
+
+    private static void CheckStage2Controls(SettingsForm form, ComboBox pages, LocalUsageService usage, string profile, string output)
+    {
+        var slots = Enumerable.Range(0, 3).Select(slot => form.Controls.Find("paperSlot" + slot, true).OfType<ComboBox>().Single()).ToArray();
+        if (slots.Any(slot => !slot.Visible || slot.Items.Count != 7) || !slots.Select(slot => slot.SelectedIndex).SequenceEqual(new[] { 0, 2, 5 }))
+            throw new Exception("Configured slot controls must offer all seven components and display their defaults");
+        var preview = form.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
+        slots[2].SelectedIndex = 3;
+        if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "heatmap_24h")
+            throw new Exception("Changing Page 2 must select its preview and persist the assignment");
+        using (Bitmap expected = PaperRender.Preview(PaperRender.Heatmap(usage.Report, DateTimeOffset.Now, "24h")))
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
+        var note = form.Controls.Find("paperNoteText", true).OfType<TextBox>().Single();
+        if (note.Visible || pages.Items.Count != 6)
+            throw new Exception("The note draft must have its own preview when no slot is assigned to notes");
+        slots[1].SelectedIndex = 5;
+        if (pages.SelectedIndex != 1 || !note.Visible || pages.Items.Count != 5)
+            throw new Exception("The note editor must move to the assigned slot");
+        slots[2].SelectedIndex = 5;
+        slots[1].SelectedIndex = 2;
+
+        pages.SelectedIndex = 4;
+        var enabled = form.Controls.Find("paperEodEnabled", true).OfType<CheckBox>().Single();
+        var onLock = form.Controls.Find("paperEodOnLockOrShutdown", true).OfType<CheckBox>().Single();
+        var time = form.Controls.Find("paperEodTriggerTime", true).OfType<DateTimePicker>().Single();
+        var style = form.Controls.Find("paperEodStyle", true).OfType<ComboBox>().Single();
+        var signoff = form.Controls.Find("paperEodSignoff", true).OfType<TextBox>().Single();
+        var settle = form.Controls.Find("paperEodSettle", true).OfType<Button>().Single();
+        if (!enabled.Visible || !enabled.Checked || !onLock.Checked || time.Value.TimeOfDay != new TimeSpan(18, 30, 0) ||
+            style.SelectedIndex != 0 || signoff.Text != EndOfDaySummary.DefaultSignoff || !settle.Visible || settle.Enabled)
+            throw new Exception("The end-of-day options and offline action must reflect the loaded profile");
+        var receipt = preview.Image;
+        style.SelectedIndex = 1;
+        if (ReferenceEquals(preview.Image, receipt) || preview.Image.Size != new Size(200, 200))
+            throw new Exception("Style changes must update the native-resolution startup preview");
+        enabled.Checked = onLock.Checked = false;
+        time.Value = DateTime.Today.AddHours(17).AddMinutes(45);
+        signoff.Text = "明日继续";
+        var validPreview = preview.Image;
+        signoff.Text = "\U0001f642";
+        var saved = AppConfig.LoadR02(profile);
+        if (saved.PaperEodEnabled || saved.PaperEodOnLockOrShutdown || saved.PaperEodStyle != "daily" ||
+            saved.PaperEodTriggerTime != "17:45" || saved.PaperEodSignoff != "明日继续" || !ReferenceEquals(preview.Image, validPreview) ||
+            !form.Controls.Find("paperResult", true).OfType<Label>().Single().Text.Contains("不支持"))
+            throw new Exception("End-of-day editors must persist valid values and retain the last valid preview on a bad signoff");
+        signoff.Text = "明日继续";
+        form.Size = form.MinimumSize;
+        CheckVisibleActions(form, output, "paper-end-of-day");
+        using (var image = new Bitmap(form.Width, form.Height))
+        {
+            Application.DoEvents();
+            form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
+            image.Save(Path.Combine(output, "winforms-end-of-day.png"), ImageFormat.Png);
+        }
+        pages.SelectedIndex = 0;
+        Console.WriteLine("PASS slot reassignment, live startup styles, EOD preference persistence, and interactive signoff validation");
     }
 
     private static void CheckPaperQuotaFooter(byte[] pixels, string output)
