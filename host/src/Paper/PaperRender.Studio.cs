@@ -97,10 +97,8 @@ namespace CodexToolsHost.Paper
                 decimal perMinute = ClosedBuckets(usage, now, out end).Sum(tokens => (decimal)tokens) / 60m;
                 rate = CompactUsage(perMinute, 1) + "/M";
             }
-            page.Text("今", StudioLeft, 80);
-            PaperPixelFont.DrawMedium(day, StudioLeft + 18, 82, page.Dot);
-            int rateLeft = RightMediumText(page, rate, StudioRight, 82);
-            page.Text("速", rateLeft - 18, 80);
+            PaperPixelFont.DrawMedium("DAY " + day, StudioLeft, 82, page.Dot);
+            RightMediumText(page, "RATE " + rate, StudioRight, 82);
         }
 
         private static string CompactUsage(decimal value, int decimalPlaces)

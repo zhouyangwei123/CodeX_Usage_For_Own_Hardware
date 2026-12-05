@@ -346,8 +346,7 @@ internal static class PaperHostTests
                 MediumPixelsMatch(shown, "12/05", 192 - MediumWidth("12/05"), 4) &&
                 MediumPixelsMatch(shown, "7D", 8, 54) && MediumPixelsMatch(shown, "68%", 124 - MediumWidth("68%"), 54) &&
                 MediumPixelsMatch(shown, "12/09", 192 - MediumWidth("12/09"), 54) &&
-                MediumPixelsMatch(shown, "1.84M", 26, 82) && MediumPixelsMatch(shown, "3.1K/M", 192 - MediumWidth("3.1K/M"), 82) &&
-                BlackPixels(shown, 8, 80, 16, 16) > 0 && BlackPixels(shown, 192 - MediumWidth("3.1K/M") - 18, 80, 16, 16) > 0 &&
+                MediumPixelsMatch(shown, "DAY 1.84M", 8, 82) && MediumPixelsMatch(shown, "RATE 3.1K/M", 192 - MediumWidth("RATE 3.1K/M"), 82) &&
                 MediumPixelsMatch(shown, "5H", 8, 142) && MediumPixelsMatch(shown, "7D", 8, 169) &&
                 MediumPixelsMatch(lowPreview, "7D 17%", 192 - MediumWidth("7D 17%"), 29),
                 "quota uses exact medium-size dates, labels, percentages, reset times, totals and rates");
@@ -362,14 +361,19 @@ internal static class PaperHostTests
         Set(todayRow, "InputTokens", 12380000L);
         Set(quotaUsage, "RecentActivity", new List<UsageActivityEvent> { Activity(now.AddMinutes(-5), 5994000, 0) }.AsReadOnly());
         using (var wide = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, quotaUsage)))
-            Check(MediumPixelsMatch(wide, "12.8M", 26, 82) && MediumPixelsMatch(wide, "99.9K/M", 192 - MediumWidth("99.9K/M"), 82) &&
-                BlackPixels(wide, 64, 80, 52, 16) == 0, "wide daily and rate labels keep a clear gap");
+        {
+            int dayEnd = 8 + MediumWidth("DAY 12.8M");
+            int rateStart = 192 - MediumWidth("RATE 99.9K/M");
+            Check(MediumPixelsMatch(wide, "DAY 12.8M", 8, 82) && MediumPixelsMatch(wide, "RATE 99.9K/M", rateStart, 82) &&
+                rateStart - dayEnd >= 10 && BlackPixels(wide, dayEnd, 80, rateStart - dayEnd, 16) == 0,
+                "wide daily and rate labels keep a clear gap");
+        }
         using (var noUsage = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now)))
         using (var idle = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, Report(now, new List<UsageActivityEvent>()))))
         using (var small = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true,
             Report(now, new List<UsageActivityEvent> { Activity(now.AddMinutes(-5), 51000, 0) }))))
-            Check(MediumPixelsMatch(noUsage, "--", 26, 82) && MediumPixelsMatch(noUsage, "--", 192 - MediumWidth("--"), 82) &&
-                MediumPixelsMatch(idle, "0/M", 192 - MediumWidth("0/M"), 82) && MediumPixelsMatch(small, "850/M", 192 - MediumWidth("850/M"), 82),
+            Check(MediumPixelsMatch(noUsage, "DAY --", 8, 82) && MediumPixelsMatch(noUsage, "RATE --", 192 - MediumWidth("RATE --"), 82) &&
+                MediumPixelsMatch(idle, "RATE 0/M", 192 - MediumWidth("RATE 0/M"), 82) && MediumPixelsMatch(small, "RATE 850/M", 192 - MediumWidth("RATE 850/M"), 82),
                 "quota distinguishes unavailable, observed zero and sub-thousand token rates");
 
         var rows = new List<UsageRow>();
