@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
@@ -83,6 +84,10 @@ internal static class PaperHostTests
         {
             CheckDesktopActivity();
             CheckAntigravityActivity(args[0]);
+            CheckAntigravityResets();
+            CheckAntigravityService();
+            CheckStudioFrames(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")));
+            CheckFullDayUsage(args[0]);
         }
         catch (Exception error)
         {
@@ -171,6 +176,249 @@ internal static class PaperHostTests
             using (Bitmap preview = PaperRender.Preview(pages[i]))
                 preview.Save(Path.Combine(args[0], names[i] + ".png"), ImageFormat.Png);
         return 0;
+    }
+
+    private static void CheckAntigravityResets()
+    {
+        var parse = typeof(AntigravityQuota).GetMethod("Parse", BindingFlags.Static | BindingFlags.NonPublic);
+        const string sample = "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[" +
+            "{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.846,\"reset_time\":\"2026-12-05T06:30:00Z\"}," +
+            "{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0,\"reset_time\":\"2026-12-09T01:30:00Z\"}]}]}}}";
+        Func<string, AntigravityQuota> read = json => (AntigravityQuota)parse.Invoke(null, new object[] { json });
+        var before = DateTimeOffset.UtcNow;
+        var quota = read(sample);
+        Check(quota.FiveHourFraction == .846m && quota.WeeklyFraction == 0 &&
+            quota.FiveHourResetsAt == new DateTimeOffset(2026, 12, 5, 6, 30, 0, TimeSpan.Zero) &&
+            quota.WeeklyResetsAt == new DateTimeOffset(2026, 12, 9, 1, 30, 0, TimeSpan.Zero) &&
+            quota.ObservedAt >= before && quota.ObservedAt <= DateTimeOffset.UtcNow && !quota.IsStale,
+            "Antigravity usage records both fixed UTC resets and observation time");
+        foreach (string reset in new[] { "1970-01-01T00:00:00Z", "1971-12-31T23:59:59Z", "invalid" })
+        {
+            var filtered = read(sample.Replace("2026-12-05T06:30:00Z", reset)
+                .Replace(",\"reset_time\":\"2026-12-09T01:30:00Z\"", ""));
+            Check(filtered.FiveHourFraction == quota.FiveHourFraction && !filtered.FiveHourResetsAt.HasValue &&
+                !filtered.WeeklyResetsAt.HasValue, "optional reset does not invalidate quota: " + reset);
+        }
+        Check(new AntigravityQuota(.2m, .9m).WeeklyFraction == .9m, "legacy Antigravity constructor still works");
+    }
+
+    private static void CheckAntigravityService()
+    {
+        var fresh = new AntigravityQuota(.61m, .82m, SampleTime.AddHours(1), SampleTime.AddDays(3), SampleTime, false);
+        int reads = 0, changes = 0;
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var service = new AntigravityQuotaService(() =>
+        {
+            switch (Interlocked.Increment(ref reads))
+            {
+                case 1: return null;
+                case 2: entered.Set(); release.Wait(3000); return fresh;
+                case 3: throw new IOException("synthetic transient failure");
+                case 4: return null;
+                default: return fresh;
+            }
+        }))
+        {
+            service.Changed += () => Interlocked.Increment(ref changes);
+            Check(service.RefreshNowAsync().Wait(2000) && service.Current == null && changes == 0,
+                "initial Antigravity failure has no invented quota");
+            Task pending = service.RefreshNowAsync();
+            try
+            {
+                Check(entered.Wait(2000) && !pending.IsCompleted && service.Current == null &&
+                    ReferenceEquals(pending, service.RefreshNowAsync()) && reads == 2,
+                    "parallel manual Antigravity refreshes share one nonblocking read");
+            }
+            finally { release.Set(); }
+            Check(pending.Wait(2000) && ReferenceEquals(service.Current, fresh) && changes == 1,
+                "successful Antigravity read publishes its quota");
+            Check(service.RefreshNowAsync().Wait(2000) && service.RefreshNowAsync().Wait(2000) &&
+                service.Current.IsStale && service.Current.ObservedAt == fresh.ObservedAt &&
+                service.Current.FiveHourFraction == fresh.FiveHourFraction &&
+                service.Current.WeeklyFraction == fresh.WeeklyFraction &&
+                service.Current.FiveHourResetsAt == fresh.FiveHourResetsAt &&
+                service.Current.WeeklyResetsAt == fresh.WeeklyResetsAt && changes == 2,
+                "repeated reader failures retain values, reset times and timestamp while marking stale once");
+            Check(service.RefreshNowAsync().Wait(2000) && service.Current == fresh && changes == 3,
+                "a subsequent Antigravity success clears staleness");
+        }
+
+        int polls = 0;
+        using (var service = new AntigravityQuotaService(() => { Interlocked.Increment(ref polls); return fresh; },
+            TimeSpan.FromMilliseconds(40)))
+        {
+            service.Start();
+            Check(SpinWait.SpinUntil(() => Volatile.Read(ref polls) >= 2, 2000),
+                "Antigravity schedules an initial background read and periodic polling");
+        }
+
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var service = new AntigravityQuotaService(() => { entered.Set(); release.Wait(3000); return fresh; }))
+        {
+            Task pending = service.RefreshNowAsync();
+            try
+            {
+                Check(entered.Wait(2000), "Antigravity reader can be in flight during disposal");
+                service.Dispose();
+            }
+            finally { release.Set(); }
+            Check(pending.Wait(2000) && service.Current == null && service.RefreshNowAsync().IsCompleted,
+                "disposed Antigravity poller ignores late results and new refresh requests");
+        }
+    }
+
+    private static DateTimeOffset LocalTime(DateTime day, int hour, int minute = 0)
+    {
+        return new DateTimeOffset(DateTime.SpecifyKind(day.Date.AddHours(hour).AddMinutes(minute), DateTimeKind.Local));
+    }
+
+    private static void CheckStudioFrames(string previewDirectory)
+    {
+        var hasRound = typeof(PaperRender).GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
+        var pixelFont = typeof(PaperRender).Assembly.GetType("CodexToolsHost.Paper.PaperPixelFont", true);
+        var hasPixel = pixelFont.GetMethod("HasGlyph", BindingFlags.Static | BindingFlags.NonPublic);
+        Check("AI 额度编码热力近10周一三五日少多连签天今今日活跃峰值时"
+            .All(c => (bool)hasRound.Invoke(null, new object[] { c })) &&
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz%:/-.!+=()| "
+            .All(c => (bool)hasPixel.Invoke(null, new object[] { c })) &&
+            !(bool)hasPixel.Invoke(null, new object[] { '↻' }), "all fixed Round16 and PixelBold characters are available");
+
+        var now = LocalTime(new DateTime(2026, 12, 5), 18, 35);
+        var shortReset = now.AddMinutes(115);
+        var longReset = now.AddDays(4);
+        var codex = new QuotaSnapshot(84, 68, shortReset, longReset, now, false, 300, 10080, "");
+        var agy = new AntigravityQuota(.92m, .75m, now.AddHours(1), now.AddDays(3), now, false);
+        var low = new QuotaSnapshot(13, 17, shortReset, longReset, now, false, 300, 10080, "");
+        var agyLow = new AntigravityQuota(.08m, .64m, null, longReset, now, false);
+        byte[] healthy = PaperRender.QuotaDual(codex, agy, now);
+        byte[] warning = PaperRender.QuotaDual(low, agyLow, now);
+        var swapped = new QuotaSnapshot(68, 84, longReset, shortReset, now, false, 10080, 300, "");
+        var stale = new AntigravityQuota(.92m, .75m, agy.FiveHourResetsAt, agy.WeeklyResetsAt, now.AddMinutes(2), true);
+        Check(healthy.Length == 5000 && healthy.SequenceEqual(PaperRender.QuotaDual(swapped, agy, now)) &&
+            healthy.SequenceEqual(PaperRender.QuotaDual(codex.AsStale(), stale, now.AddMinutes(3))) &&
+            !healthy.SequenceEqual(PaperRender.QuotaDual(codex, agy, now.AddDays(1))),
+            "quota renders explicit window durations, fixed resets and a stable same-day CRC");
+        using (Bitmap shown = PaperRender.Preview(healthy))
+        using (Bitmap hidden = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, false)))
+        using (Bitmap missing = PaperRender.Preview(PaperRender.QuotaDual(codex, null, now)))
+        using (Bitmap lowPreview = PaperRender.Preview(warning))
+        using (Bitmap threshold = PaperRender.Preview(PaperRender.QuotaDual(codex, new AntigravityQuota(.199m, .64m), now)))
+        {
+            Check(BlackPixels(shown, 32, 56, 8, 8) == 48 && BlackPixels(shown, 32, 83, 8, 8) == 64 &&
+                BlackPixels(shown, 150, 56, 7, 7) > 0 && BlackPixels(hidden, 150, 56, 7, 7) == 0 &&
+                hidden.GetPixel(143, 54).R == 0 && shown.GetPixel(143, 54).R == 255 &&
+                BlackPixels(missing, 32, 144, 70, 9) == 0 && BlackPixels(missing, 32, 171, 70, 9) == 0,
+                "quota progress patterns, reset icon toggle, widened bars and missing Antigravity data");
+            Check(BlackPixels(lowPreview, 115, 30, 28, 13) > 0 &&
+                BlackPixels(lowPreview, 115, 118, 28, 13) > 0 &&
+                BlackPixels(threshold, 115, 118, 28, 13) > 0 &&
+                BlackPixels(lowPreview, 101, 115, 13, 17) == 0,
+                "LOW badges appear for either window and have a clear gap from the longer platform label");
+        }
+
+        var rows = new List<UsageRow>();
+        var activity = new List<UsageActivityEvent>();
+        int[] totals = { 620000, 1120000, 510000, 1940000, 250000, 630000, 800000, 0, 720000, 30000, 190000, 0, 340000, 65000 };
+        for (int i = 0; i < 70; i++)
+        {
+            int total = i < totals.Length ? totals[i] : i % 6 == 0 ? 0 : (i * 19081) % 1300000;
+            var row = new UsageRow();
+            Set(row, "Day", now.Date.AddDays(-i));
+            Set(row, "InputTokens", (long)total);
+            Set(row, "LastActivity", now.AddDays(-i));
+            rows.Add(row);
+        }
+        int[] hours = { 8, 9, 10, 12, 13, 14, 15, 16, 17, 18 };
+        int[] amounts = { 2000, 34000, 58000, 800, 3000, 46000, 233000, 122000, 75200, 46000 };
+        for (int i = 0; i < hours.Length; i++)
+            activity.Add(Activity(LocalTime(now.Date, hours[i]), amounts[i], 0));
+        activity.Add(Activity(LocalTime(now.Date, 23), 10000000, 0));
+        var usage = Report(now, activity);
+        Set(usage, "Rows", rows.AsReadOnly());
+        byte[] days = PaperRender.Heatmap(usage, now);
+        byte[] hourly = PaperRender.Heatmap(usage, now, "24h");
+        Check(days.Length == 5000 && hourly.Length == 5000 &&
+            days.SequenceEqual(PaperRender.Heatmap(usage, now.AddMinutes(3))) &&
+            hourly.SequenceEqual(PaperRender.Heatmap(usage, now.AddMinutes(3), "24h")) &&
+            !days.SequenceEqual(PaperRender.Heatmap(null, now)) &&
+            !hourly.SequenceEqual(PaperRender.Heatmap(null, now, "24h")), "both heatmaps respond to data with stable fixed headers");
+        using (Bitmap calendar = PaperRender.Preview(days))
+        using (Bitmap day = PaperRender.Preview(hourly))
+        {
+            int[] sampleCounts = Enumerable.Range(0, 5).Select(level => BlackPixels(calendar, 65 + level * 14, 147, 9, 9)).ToArray();
+            Check(sampleCounts.SequenceEqual(new[] { 32, 25, 41, 61, 81 }) && calendar.GetPixel(172, 107).R == 0 &&
+                calendar.GetPixel(172, 108).R == 255 &&
+                BlackPixels(day, 50, 69, 9, 15) == 40 && BlackPixels(day, 86, 69, 9, 15) == 135 &&
+                BlackPixels(day, 182, 69, 9, 15) == 44 && BlackPixels(day, 180, 150, 9, 5) == 45,
+                "five exact dither patterns, separated today outline, low-volume floor, peak hour, future exclusion and solid today bar");
+        }
+        Directory.CreateDirectory(previewDirectory);
+        SaveStudioPreview(previewDirectory, "quota-dual-healthy", healthy);
+        SaveStudioPreview(previewDirectory, "quota-dual-low", warning);
+        SaveStudioPreview(previewDirectory, "heatmap-70d", days);
+        SaveStudioPreview(previewDirectory, "heatmap-24h", hourly);
+    }
+
+    private static int BlackPixels(Bitmap image, int x, int y, int width, int height)
+    {
+        int black = 0;
+        for (int row = y; row < y + height; row++)
+            for (int col = x; col < x + width; col++)
+                if (image.GetPixel(col, row).R == 0) black++;
+        return black;
+    }
+
+    private static void SaveStudioPreview(string output, string name, byte[] frame)
+    {
+        using (Bitmap one = PaperRender.Preview(frame))
+        using (var two = new Bitmap(400, 400))
+        {
+            one.Save(Path.Combine(output, name + "-1x.png"), ImageFormat.Png);
+            using (Graphics graphics = Graphics.FromImage(two))
+            {
+                graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                graphics.DrawImage(one, new Rectangle(0, 0, 400, 400), 0, 0, 200, 200, GraphicsUnit.Pixel);
+            }
+            for (int y = 0; y < two.Height; y++)
+                for (int x = 0; x < two.Width; x++)
+                    if (two.GetPixel(x, y) != one.GetPixel(x / 2, y / 2))
+                        throw new Exception(name + " was not enlarged pixel for pixel");
+            two.Save(Path.Combine(output, name + "-2x.png"), ImageFormat.Png);
+        }
+    }
+
+    private static void CheckFullDayUsage(string output)
+    {
+        string home = Path.Combine(output, "heatmap-fixture");
+        string sessions = Path.Combine(home, "sessions");
+        Directory.CreateDirectory(sessions);
+        var now = DateTimeOffset.Now;
+        var morning = LocalTime(now.Date, 0);
+        if (morning > now) morning = now;
+        var earlier = morning.AddDays(-1);
+        var future = now.AddMinutes(10);
+        var times = new[] { earlier, morning, now, future };
+        var lines = new List<string> { "{\"timestamp\":\"" + earlier.ToString("o") +
+            "\",\"type\":\"session_meta\",\"payload\":{\"id\":\"heatmap-fixture\"}}" };
+        for (int i = 0; i < times.Length; i++)
+            lines.Add("{\"timestamp\":\"" + times[i].ToString("o") +
+                "\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":" +
+                (i + 1) * 80000 + ",\"output_tokens\":0}}}}");
+        File.WriteAllLines(Path.Combine(sessions, "heatmap.jsonl"), lines);
+        using (var usage = new LocalUsageService(home))
+        {
+            usage.RefreshAsync().Wait();
+            var report = usage.Report;
+            var buckets = (IEnumerable<decimal>)typeof(UsageReport).GetProperty("TodayHourlyTokens",
+                BindingFlags.Instance | BindingFlags.NonPublic).GetValue(report, null);
+            Check(buckets.Count() == 24 && buckets.Sum() == 160000 && buckets.ElementAt(morning.Hour) >= 80000 &&
+                report.Rows.Where(row => row.Day == now.Date).Sum(row => row.TotalTokens) == 160000 &&
+                (now - morning <= TimeSpan.FromMinutes(63) || !report.RecentActivity.Any(item => item.Time == morning)),
+                "local scans aggregate the whole day from canonical deltas independently of recent-event retention");
+        }
     }
 
     private static void CheckDesktopActivity()
@@ -272,18 +520,21 @@ internal static class PaperHostTests
     {
         Directory.CreateDirectory(Path.Combine(usageHome, "sessions"));
         var codex = new DelayedQuotaSource();
+        var config = AppConfig.CreateDefault();
+        var gemini = new AntigravityQuota(.45m, .8m);
+        using (var antigravity = new AntigravityQuotaService(() => gemini))
         using (var link = new SimulatedPaperLink(retry))
         using (var usage = new LocalUsageService(usageHome))
         using (var bridge = (BridgeService)Activator.CreateInstance(typeof(BridgeService),
             BindingFlags.Instance | BindingFlags.NonPublic, null,
-            new object[] { AppConfig.CreateDefault(), link, codex, new FakeDeepSeekSource() }, null))
+            new object[] { config, link, codex, new FakeDeepSeekSource() }, null))
         {
             Set(bridge, "UsesPaper", true);
             Set(bridge, "Paper", new PaperClient(link, () => bridge.CanSyncPaper));
             int running = 0;
             var activity = typeof(BridgeService).GetField("_readAntigravityActivity", BindingFlags.Instance | BindingFlags.NonPublic);
             activity.SetValue(bridge, new Func<bool>(() => Volatile.Read(ref running) != 0));
-            using (var sync = new PaperSync(bridge, usage))
+            using (var sync = new PaperSync(bridge, usage, null, config, antigravity))
             {
                 bridge.Start();
                 var watch = Stopwatch.StartNew();
@@ -297,12 +548,12 @@ internal static class PaperHostTests
                     (retry ? "startup quota recovers after one transient USB send refusal" :
                     "first paper quota packet reaches USB while Codex is still opening, even with duplicate INFO")
                     + " (" + watch.ElapsedMilliseconds + " ms)");
-                Check(SpinWait.SpinUntil(() => link.HasPage(1), 1800),
-                    "local curve sends independently of the slow account request");
+                Check(SpinWait.SpinUntil(() => link.HasPage(1, PaperClient.Crc32(PaperRender.Heatmap(usage.Report, DateTimeOffset.Now))), 1800),
+                    "Page 1 sends the local heatmap independently of the slow account request");
 
                 var now = DateTimeOffset.Now;
                 var fresh = new QuotaSnapshot(87, 68, null, null, now, false, 300, 10080, "");
-                uint expected = PaperClient.Crc32(PaperRender.Quota(fresh, now));
+                uint expected = PaperClient.Crc32(PaperRender.QuotaDual(fresh, null, now));
                 codex.Publish(fresh);
                 Check(SpinWait.SpinUntil(() => link.HasPage(0, expected), 1800) && !codex.PendingRefresh.IsCompleted,
                     "first usable rate limit updates the board before the rest of the account refresh completes");
@@ -311,6 +562,16 @@ internal static class PaperHostTests
                     "startup records both statistics pages after acknowledgement");
                 if (!retry)
                 {
+                    Check(antigravity.RefreshNowAsync().Wait(1800) &&
+                        SpinWait.SpinUntil(() => link.HasPage(0, PaperClient.Crc32(PaperRender.QuotaDual(fresh, gemini, now))), 1800),
+                        "Page 0 picks up the shared Antigravity quota as soon as it arrives");
+                    config.PaperShowQuotaReset = false;
+                    Check(sync.RefreshAsync().Wait(1800) &&
+                        link.HasPage(0, PaperClient.Crc32(PaperRender.QuotaDual(fresh, gemini, now, false))),
+                        "Page 0 sends the configured reset visibility to the board");
+                    int page0Transfers = link.PageTransfers(0), page1Transfers = link.PageTransfers(1);
+                    Check(sync.RefreshAsync().Wait(1800) && link.PageTransfers(0) == page0Transfers &&
+                        link.PageTransfers(1) == page1Transfers, "unchanged statistics pixels skip repeat USB transfers");
                     Volatile.Write(ref running, 1);
                     Check(SpinWait.SpinUntil(() => link.LastStatusState == 2, 1800),
                         "Antigravity activity is sent to R0.2 as the running STATUS byte");
@@ -377,6 +638,11 @@ internal static class PaperHostTests
         public bool HasPage(byte page, uint? crc = null)
         {
             lock (completed) return completed.Any(item => item.Item1 == page && (!crc.HasValue || item.Item2 == crc.Value));
+        }
+
+        public int PageTransfers(byte page)
+        {
+            lock (completed) return completed.Count(item => item.Item1 == page);
         }
 
         public void EmitInfo(byte[] info)

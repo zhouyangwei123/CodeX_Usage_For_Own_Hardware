@@ -1,0 +1,339 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CodexToolsHost.Model;
+using CodexToolsHost.Quota;
+using CodexToolsHost.Usage;
+
+namespace CodexToolsHost.Paper
+{
+    public static partial class PaperRender
+    {
+        private const int StudioLeft = 8, StudioRight = 192;
+        private static readonly string[] CompactUnits = { "", "K", "M", "B", "T", "Q", "E" };
+
+        public static byte[] QuotaDual(QuotaSnapshot codex, AntigravityQuota antigravity, DateTimeOffset now,
+            bool showReset = true)
+        {
+            codex = codex ?? QuotaSnapshot.EmptyStale();
+            var page = new Canvas();
+            page.Text("AI 额度", StudioLeft, 2);
+            RightPixelText(page, Time(now, "MM/dd"), StudioRight, 6);
+            StudioRule(page, 21);
+            StudioRule(page, 22);
+
+            DrawQuotaCard(page, "CODEX", 56, 27, CodexWindow(codex, 300), CodexWindow(codex, 10080), showReset);
+            DashedRule(page, 109);
+            DrawQuotaCard(page, "ANTIGRAVITY", 92, 115,
+                antigravity == null ? new QuotaWindow() : new QuotaWindow(PercentPoints(antigravity.FiveHourFraction), antigravity.FiveHourResetsAt),
+                antigravity == null ? new QuotaWindow() : new QuotaWindow(PercentPoints(antigravity.WeeklyFraction), antigravity.WeeklyResetsAt),
+                showReset);
+            return page.Bytes;
+        }
+
+        private struct QuotaWindow
+        {
+            internal readonly decimal? Remaining;
+            internal readonly DateTimeOffset? Reset;
+
+            internal QuotaWindow(decimal? remaining, DateTimeOffset? reset)
+            {
+                Remaining = remaining.HasValue ? (decimal?)Math.Max(0m, Math.Min(100m, remaining.Value)) : null;
+                Reset = reset;
+            }
+
+            internal string Text
+            {
+                get { return Remaining.HasValue ? RoundToInt(Remaining.Value).ToString(Invariant) + "%" : "--"; }
+            }
+        }
+
+        private static QuotaWindow CodexWindow(QuotaSnapshot quota, int minutes)
+        {
+            bool primary = minutes == 300;
+            if (quota.PrimaryWindowMinutes == minutes ||
+                (!quota.PrimaryWindowMinutes.HasValue && quota.SecondaryWindowMinutes != minutes &&
+                 (primary || quota.SecondaryWindowMinutes == 300)))
+                return new QuotaWindow(quota.PrimaryRemainingPercent, quota.PrimaryResetsAt);
+            if (quota.SecondaryWindowMinutes == minutes ||
+                (!quota.SecondaryWindowMinutes.HasValue && (!primary || quota.PrimaryWindowMinutes == 10080)))
+                return new QuotaWindow(quota.SecondaryRemainingPercent, quota.SecondaryResetsAt);
+            return new QuotaWindow();
+        }
+
+        private static decimal PercentPoints(decimal fraction)
+        {
+            return Math.Max(0m, Math.Min(1m, fraction)) * 100m;
+        }
+
+        private static int RoundToInt(decimal value) { return (int)Math.Round(value, MidpointRounding.AwayFromZero); }
+
+        private static void DrawQuotaCard(Canvas page, string name, int width, int top,
+            QuotaWindow shortWindow, QuotaWindow longWindow, bool showReset)
+        {
+            Capsule(page, name, StudioLeft, top, width, 17);
+            if (shortWindow.Remaining < 20 || longWindow.Remaining < 20)
+            {
+                string weekly = "7D " + longWindow.Text;
+                int badgeRight = StudioRight - PaperPixelFont.Measure(weekly, 1) - 8;
+                Capsule(page, "LOW", badgeRight - 25, top + 1, 25, 15);
+                RightPixelText(page, weekly, StudioRight, top + 4);
+            }
+            else RightPixelText(page, longWindow.Text, StudioRight, top, 2);
+            DrawQuotaRow(page, shortWindow, top + 27, true, showReset);
+            DrawQuotaRow(page, longWindow, top + 54, false, showReset);
+        }
+
+        private static void DrawQuotaRow(Canvas page, QuotaWindow window, int y, bool shortWindow, bool showReset)
+        {
+            PaperPixelFont.Draw(shortWindow ? "5H" : "7D", StudioLeft, y + 1, 1, page.Dot);
+            int barWidth = showReset ? 74 : 114;
+            Frame(page, 30, y, barWidth, 13);
+            int fill = RoundToInt((barWidth - 4) * window.Remaining.GetValueOrDefault() / 100);
+            for (int row = 0; row < 9; row++)
+                for (int col = 0; col < fill; col++)
+                    if (!shortWindow || ((row + col) & 3) != 0) page.Dot(32 + col, y + 2 + row);
+            RightPixelText(page, window.Text, showReset ? 139 : StudioRight, y + 1);
+            if (!showReset) return;
+            PaperPixelIcons.Reset(150, y + 2, page.Dot);
+            RightPixelText(page, window.Reset.HasValue ? Time(window.Reset.Value, shortWindow ? "HH:mm" : "MM/dd") : "--",
+                StudioRight, y + 1);
+        }
+
+        public static byte[] Heatmap(UsageReport report, DateTimeOffset now, string mode = "70d")
+        {
+            DateTime today = now.LocalDateTime.Date;
+            var daily = DailyTotals(report, now);
+            bool available = report != null && (report.ActivitySourceAvailable || daily.Count > 0);
+            if (mode == "70d") return DailyHeatmap(daily, today, available);
+            if (mode == "24h") return HourlyHeatmap(daily, HourlyTotals(report, now), today, available);
+            throw new ArgumentException("Unknown heatmap mode.", "mode");
+        }
+
+        private static byte[] DailyHeatmap(Dictionary<DateTime, decimal> daily, DateTime today, bool available)
+        {
+            var page = new Canvas();
+            page.Text("编码热力", StudioLeft, 2);
+            page.RightText("近10周", StudioRight, 2);
+            StudioRule(page, 21);
+            StudioRule(page, 22);
+
+            // Columns are local calendar weeks, Monday first. The current week's future cells stay open.
+            int todayRow = ((int)today.DayOfWeek + 6) % 7;
+            DateTime start = today.AddDays(-63 - todayRow);
+            decimal[] values = Enumerable.Range(0, 70).Select(i => TokensOn(daily, start.AddDays(i))).ToArray();
+            var scale = new HeatScale(values);
+            string[] weekdays = { "一", "三", "五", "日" };
+            for (int i = 0; i < weekdays.Length; i++) page.Text(weekdays[i], StudioLeft, 27 + i * 32);
+            for (int i = 0; i < values.Length; i++)
+            {
+                int x = 28 + i / 7 * 16, y = 28 + i % 7 * 16;
+                int level = scale.Level(values[i]);
+                if (i == 63 + todayRow)
+                {
+                    // The white inset keeps the outer ring separate at every fill level.
+                    Frame(page, x - 1, y - 1, 16, 16);
+                    HeatCell(page, x + 1, y + 1, 12, 12, level);
+                }
+                else HeatCell(page, x, y, 14, 14, level);
+            }
+
+            page.Text("少", 45, 144);
+            for (int level = 0; level <= 4; level++) HeatCell(page, 65 + level * 14, 147, 9, 9, level);
+            page.Text("多", 135, 144);
+            StudioRule(page, 164);
+            int streak = 0;
+            DateTime day = today;
+            while (TokensOn(daily, day) > 0) { streak++; day = day.AddDays(-1); }
+            decimal week = Enumerable.Range(0, 7).Sum(i => TokensOn(daily, today.AddDays(-i)));
+            page.Text("连签", StudioLeft, 174);
+            string count = available ? streak.ToString(Invariant) : "--";
+            PaperPixelFont.Draw(count, 42, 178, 1, page.Dot);
+            page.Text("天", 44 + PaperPixelFont.Measure(count, 1), 174);
+            RightMetrics(page, "周", available ? Compact(week) : "--", "今",
+                available ? Compact(TokensOn(daily, today)) : "--", 174);
+            return page.Bytes;
+        }
+
+        private static byte[] HourlyHeatmap(Dictionary<DateTime, decimal> daily, decimal[] hourly, DateTime today, bool available)
+        {
+            var page = new Canvas();
+            page.Text("今日活跃", StudioLeft, 2);
+            RightPixelText(page, today.ToString("MM/dd", Invariant), StudioRight, 6);
+            StudioRule(page, 21);
+            StudioRule(page, 22);
+            const int gridX = 50, step = 12;
+            PaperPixelFont.Draw("0", gridX + 2, 29, 1, page.Dot);
+            PaperPixelFont.Draw("6", gridX + 6 * step + 2, 29, 1, page.Dot);
+            RightPixelText(page, "11", gridX + 11 * step + 9, 29);
+            PaperPixelFont.Draw("00-11", StudioLeft, 49, 1, page.Dot);
+            PaperPixelFont.Draw("12-23", StudioLeft, 72, 1, page.Dot);
+            var scale = new HeatScale(hourly);
+            for (int i = 0; i < hourly.Length; i++)
+                HeatCell(page, gridX + i % 12 * step, 46 + i / 12 * 23, 9, 15, scale.Level(hourly[i]));
+
+            DashedRule(page, 92);
+            decimal[] trend = Enumerable.Range(0, 14).Select(i => TokensOn(daily, today.AddDays(i - 13))).ToArray();
+            const int baseline = 155, chartHeight = 55;
+            decimal max = trend.Max();
+            for (int i = 0; i < trend.Length; i++)
+            {
+                if (trend[i] <= 0) continue;
+                int height = Math.Max(1, (int)Math.Round(chartHeight * (trend[i] / max)));
+                FillTone(page, 11 + i * 13, baseline - height, 9, height, i == 13 ? 4 : 2);
+            }
+            StudioRule(page, baseline);
+            StudioRule(page, 164);
+            page.Text("峰值", StudioLeft, 174);
+            decimal peak = hourly.Max();
+            string hour = peak > 0 ? Array.IndexOf(hourly, peak).ToString("00", Invariant) : "--";
+            PaperPixelFont.Draw(hour, 42, 178, 1, page.Dot);
+            page.Text("时", 44 + PaperPixelFont.Measure(hour, 1), 174);
+            string total = (available ? Compact(TokensOn(daily, today)) : "--") + " TOKENS";
+            RightPixelText(page, total, StudioRight, 178);
+            return page.Bytes;
+        }
+
+        private static Dictionary<DateTime, decimal> DailyTotals(UsageReport report, DateTimeOffset now)
+        {
+            var totals = new Dictionary<DateTime, decimal>();
+            if (report == null || report.PeriodKind != "daily") return totals;
+            if (report.Rows != null && report.Rows.Count > 0)
+            {
+                foreach (UsageRow row in report.Rows)
+                    if (row != null && row.Day.Date <= now.LocalDateTime.Date && row.LastActivity <= now)
+                        AddDailyTokens(totals, row.Day.Date, (decimal)row.InputTokens + row.OutputTokens);
+            }
+            else if (report.RecentActivity != null)
+            {
+                foreach (UsageActivityEvent item in report.RecentActivity)
+                    if (item != null && item.Time <= now)
+                        AddDailyTokens(totals, item.Time.LocalDateTime.Date, (decimal)item.InputTokens + item.OutputTokens);
+            }
+            return totals;
+        }
+
+        private static void AddDailyTokens(Dictionary<DateTime, decimal> totals, DateTime day, decimal tokens)
+        {
+            if (tokens > 0) totals[day] = TokensOn(totals, day) + tokens;
+        }
+
+        private static decimal TokensOn(Dictionary<DateTime, decimal> daily, DateTime day)
+        {
+            decimal total;
+            return daily.TryGetValue(day, out total) ? total : 0;
+        }
+
+        private static decimal[] HourlyTotals(UsageReport report, DateTimeOffset now)
+        {
+            var values = new decimal[24];
+            if (report == null) return values;
+            DateTime today = now.LocalDateTime.Date;
+            if (report.TodayHourlyTokens != null && report.UpdatedAt <= now && report.UpdatedAt.LocalDateTime.Date == today)
+            {
+                report.TodayHourlyTokens.CopyTo(values, 0);
+                return values;
+            }
+            if (report.RecentActivity != null)
+                foreach (UsageActivityEvent item in report.RecentActivity)
+                    if (item != null && item.Time <= now && item.Time.LocalDateTime.Date == today)
+                        values[item.Time.LocalDateTime.Hour] += (decimal)item.InputTokens + item.OutputTokens;
+            return values;
+        }
+
+        private sealed class HeatScale
+        {
+            private readonly decimal _p25, _p50, _p75, _p90;
+
+            internal HeatScale(decimal[] values)
+            {
+                decimal[] nonzero = values.Where(value => value > 0).OrderBy(value => value).ToArray();
+                if (nonzero.Length == 0) return;
+                _p25 = Percentile(nonzero, 0.25m);
+                _p50 = Percentile(nonzero, 0.50m);
+                _p75 = Percentile(nonzero, 0.75m);
+                _p90 = Percentile(nonzero, 0.90m);
+            }
+
+            private static decimal Percentile(decimal[] values, decimal fraction)
+            {
+                decimal rank = fraction * (values.Length - 1);
+                int lower = (int)rank, upper = (int)Math.Ceiling(rank);
+                return values[lower] + (rank - lower) * (values[upper] - values[lower]);
+            }
+
+            internal int Level(decimal tokens)
+            {
+                if (tokens <= 0) return 0;
+                if (tokens <= 1000 || tokens < _p25) return 1;
+                if (tokens <= 10000 || tokens < _p50) return 2;
+                // Flat samples retain visible texture. A solid cell denotes a distinct high outlier.
+                return tokens >= 50000 && tokens >= _p90 && tokens > _p75 ? 4 : 3;
+            }
+        }
+
+        private static string Compact(decimal value)
+        {
+            int unit = 0;
+            while (value >= 999.5m && unit < CompactUnits.Length - 1) { value /= 1000; unit++; }
+            return value.ToString(unit > 0 && value < 10 ? "0.#" : "0", Invariant) + CompactUnits[unit];
+        }
+
+        private static void RightMetrics(Canvas page, string leftLabel, string leftValue, string rightLabel, string rightValue, int y)
+        {
+            int x = StudioRight - PaperPixelFont.Measure(rightValue, 1) - 18;
+            page.Text(rightLabel, x, y);
+            PaperPixelFont.Draw(rightValue, x + 18, y + 4, 1, page.Dot);
+            x -= PaperPixelFont.Measure(leftValue, 1) + 24;
+            page.Text(leftLabel, x, y);
+            PaperPixelFont.Draw(leftValue, x + 18, y + 4, 1, page.Dot);
+        }
+
+        private static void StudioRule(Canvas page, int y) { page.Rule(StudioLeft, StudioRight - 1, y); }
+
+        private static void DashedRule(Canvas page, int y)
+        {
+            for (int x = StudioLeft; x < StudioRight; x++)
+                if ((x - StudioLeft) % 6 < 3) page.Dot(x, y);
+        }
+
+        private static void RightPixelText(Canvas page, string text, int right, int y, int scale = 1)
+        {
+            PaperPixelFont.Draw(text, right - PaperPixelFont.Measure(text, scale), y, scale, page.Dot);
+        }
+
+        private static void Capsule(Canvas page, string label, int x, int y, int width, int height)
+        {
+            for (int row = 0; row < height; row++)
+            {
+                int inset = Math.Max(0, 3 - Math.Min(row, height - row - 1));
+                page.Rule(x + inset, x + width - 1 - inset, y + row);
+            }
+            PaperPixelFont.Draw(label, x + (width - PaperPixelFont.Measure(label, 1)) / 2,
+                y + (height - PaperPixelFont.Height) / 2, 1, page.WhiteDot);
+        }
+
+        private static void Frame(Canvas page, int x, int y, int width, int height)
+        {
+            page.Rule(x, x + width - 1, y);
+            page.Rule(x, x + width - 1, y + height - 1);
+            page.Vertical(x, y + 1, y + height - 2);
+            page.Vertical(x + width - 1, y + 1, y + height - 2);
+        }
+
+        private static void HeatCell(Canvas page, int x, int y, int width, int height, int level)
+        {
+            if (level == 0) Frame(page, x, y, width, height);
+            else FillTone(page, x, y, width, height, level);
+        }
+
+        private static void FillTone(Canvas page, int x, int y, int width, int height, int level)
+        {
+            // 2x2 Bayer order, anchored to each block.
+            for (int row = 0; row < height; row++)
+                for (int col = 0; col < width; col++)
+                    if ((((row & 1) ^ (col & 1)) * 2 + (row & 1)) < level)
+                        page.Dot(x + col, y + row);
+        }
+    }
+}

@@ -13,7 +13,7 @@ using CodexToolsHost.Usage;
 
 namespace CodexToolsHost.Paper
 {
-    public static class PaperRender
+    public static partial class PaperRender
     {
         public const int Size = 200;
         public const int ByteCount = Size * Size / 8;
@@ -246,6 +246,8 @@ namespace CodexToolsHost.Paper
             return point.ToLocalTime().ToString(format, Invariant);
         }
 
+        internal static bool HasGlyph(char character) { return Round16.Value.ContainsKey(character); }
+
         private static Glyph GlyphFor(char character)
         {
             Glyph glyph;
@@ -280,10 +282,17 @@ namespace CodexToolsHost.Paper
         {
             public readonly byte[] Bytes = new byte[ByteCount];
             public Canvas() { for (int i = 0; i < Bytes.Length; ++i) Bytes[i] = 0xff; }
-            public void Dot(int x, int y)
+            public void Dot(int x, int y) { Pixel(x, y, true); }
+            public void WhiteDot(int x, int y) { Pixel(x, y, false); }
+
+            private void Pixel(int x, int y, bool black)
             {
                 if ((uint)x < Size && (uint)y < Size)
-                    Bytes[y * (Size / 8) + x / 8] &= (byte)~(128 >> (x % 8));
+                {
+                    int index = y * (Size / 8) + x / 8;
+                    int mask = 128 >> (x % 8);
+                    Bytes[index] = (byte)(black ? Bytes[index] & ~mask : Bytes[index] | mask);
+                }
             }
             public void Rule(int a, int b, int y) { for (int x = a; x <= b; ++x) Dot(x, y); }
             public void Vertical(int x, int a, int b) { for (int y = a; y <= b; ++y) Dot(x, y); }

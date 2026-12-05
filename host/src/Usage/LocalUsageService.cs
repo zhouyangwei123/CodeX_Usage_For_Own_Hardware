@@ -64,6 +64,7 @@ namespace CodexToolsHost.Usage
                     report = new UsageReport { Source = report.Source, Rows = report.Rows, UpdatedAt = report.UpdatedAt,
                         TokenSpeed = new TokenSpeedSnapshot { AsOf = DateTimeOffset.UtcNow, IsReady = false, Status = "读取失败" },
                         RecentActivity = report.RecentActivity, LastObservedEventAt = report.LastObservedEventAt,
+                        TodayHourlyTokens = report.TodayHourlyTokens,
                         ActivitySourceAvailable = report.ActivitySourceAvailable, IsScanComplete = false, ScanFailed = true,
                         FilesDiscovered = report.FilesDiscovered, IsImported = report.IsImported, PeriodKind = report.PeriodKind,
                         ImportedApiEstimateUsd = report.ImportedApiEstimateUsd,

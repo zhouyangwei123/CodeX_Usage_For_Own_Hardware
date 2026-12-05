@@ -1,7 +1,6 @@
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
@@ -36,10 +35,7 @@ namespace CodexToolsHost.UI
         private readonly Action _refreshAction;
         private readonly BridgeService _bridge;
         private readonly PaperSync _paper;
-        private readonly Func<AntigravityQuota> _readGeminiQuota;
-        private AntigravityQuota _geminiQuota;
-        private DateTimeOffset _nextGeminiRefresh;
-        private bool _readingGemini;
+        private readonly AntigravityQuotaService _antigravity;
         private readonly object _pcMetricsSync = new object();
         private readonly int _uiThreadId;
         private readonly QuotaHudRenderer _renderer = new QuotaHudRenderer();
@@ -71,7 +67,7 @@ namespace CodexToolsHost.UI
         private volatile bool _shutdown;
         private bool IsPixel { get { return AppConfig.NormalizeQuotaHudStyle(_config.QuotaHudStyle) == "pixel"; } }
         private bool IsPaper { get { return _paper != null && _config.QuotaHudStyle == "paper"; } }
-        private bool ShowsGemini { get { return _bridge.UsesPaper && _readGeminiQuota != null && (IsPaper || IsPixel || _usage != null); } }
+        private bool ShowsGemini { get { return _bridge.UsesPaper && _antigravity != null && (IsPaper || IsPixel || _usage != null); } }
         private PaperFrame _paperFrame;
         private string _paperMessage;
         private bool _paperShowsNote;
@@ -88,7 +84,7 @@ namespace CodexToolsHost.UI
 
         internal QuotaHudForm(AppConfig config, ICodexStatusSource source,
             IDeepSeekSource apiSource, Action refreshAction, BridgeService bridge, LocalUsageService usage, PaperSync paper,
-            Func<AntigravityQuota> readGeminiQuota = null)
+            AntigravityQuotaService antigravity = null)
         {
             if (config == null) throw new ArgumentNullException("config");
             if (source == null) throw new ArgumentNullException("source");
@@ -102,7 +98,7 @@ namespace CodexToolsHost.UI
             _bridge = bridge;
             _usage = usage;
             _paper = paper;
-            _readGeminiQuota = readGeminiQuota;
+            _antigravity = antigravity;
             _uiThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
             _snapshot = source.Quota ?? QuotaSnapshot.EmptyStale();
 
@@ -155,7 +151,6 @@ namespace CodexToolsHost.UI
                     if (UpdatePaperFrame()) RequestRender();
                 }
                 else if (_apiIsOpenCodeGo && UpdateApiSnapshot()) RequestRender();
-                RefreshGeminiQuota();
             };
 
             _source.Changed += OnSourceChanged;
@@ -163,6 +158,7 @@ namespace CodexToolsHost.UI
             _apiSource.Changed += OnApiSourceChanged;
             _openCodeGoSource.Changed += OnOpenCodeGoSourceChanged;
             _bridge.PcMetricsChanged += OnPcMetricsChanged;
+            if (_antigravity != null) _antigravity.Changed += OnAntigravityQuotaChanged;
             InitializeActivity();
         }
 
@@ -276,6 +272,7 @@ namespace CodexToolsHost.UI
             _apiSource.Changed -= OnApiSourceChanged;
             _openCodeGoSource.Changed -= OnOpenCodeGoSourceChanged;
             _bridge.PcMetricsChanged -= OnPcMetricsChanged;
+            if (_antigravity != null) _antigravity.Changed -= OnAntigravityQuotaChanged;
             _activityTimer.Stop();
             if (_usage != null) _usage.Changed -= OnUsageChanged;
             SavePosition();
@@ -292,6 +289,7 @@ namespace CodexToolsHost.UI
             try
             {
                 if (_refreshAction != null) _refreshAction();
+                if (ShowsGemini) _antigravity.RefreshNowAsync();
             }
             catch (Exception)
             {
@@ -739,7 +737,7 @@ namespace CodexToolsHost.UI
         // Caller owns the returned bitmap; rendering never creates a native window.
         internal Bitmap RenderFrame()
         {
-            var gemini = DateTimeOffset.UtcNow <= _nextGeminiRefresh.AddSeconds(25) ? _geminiQuota : null;
+            var gemini = ShowsGemini ? _antigravity.Current : null;
             if (IsPaper)
                 return PaperHudRenderer.Render(ClientSize, _paperFrame == null ? null : _paperFrame.Pixels, _paperMessage, _snapshot, gemini);
             var scope = AppConfig.NormalizeUsageScope(_config.UsageDisplayScope);
@@ -757,21 +755,9 @@ namespace CodexToolsHost.UI
                 _apiStale, _apiAvailable || _apiUnlimited, _apiIsOpenCodeGo, UsesOpaqueFallback);
         }
 
-        private async void RefreshGeminiQuota()
+        private void OnAntigravityQuotaChanged()
         {
-            if (!ShowsGemini || _readingGemini || DateTimeOffset.UtcNow < _nextGeminiRefresh) return;
-            _readingGemini = true;
-            AntigravityQuota quota = null;
-            try { quota = await Task.Run(_readGeminiQuota); }
-            catch (Exception) { }
-            finally
-            {
-                _readingGemini = false;
-                _nextGeminiRefresh = DateTimeOffset.UtcNow.AddMinutes(3);
-            }
-            if (_shutdown || IsDisposed) return;
-            _geminiQuota = quota;
-            if (ShowsGemini) RequestRender();
+            if (IsHandleCreated) RunOnUiThread(delegate { if (ShowsGemini) RequestRender(); });
         }
 
         private bool UpdatePaperFrame()
@@ -848,7 +834,7 @@ namespace CodexToolsHost.UI
             _animationTimer.Enabled = presented && !IsPaper && _refreshing;
             _activityTimer.Enabled = presented && !IsPaper && _usage != null;
             OpenCodeGoQuotaSnapshot go = _openCodeGoSource == null ? null : _openCodeGoSource.Quota;
-            _displayTimer.Enabled = presented && (IsPaper || ShowsGemini || !TopMost || (_apiIsOpenCodeGo && go != null
+            _displayTimer.Enabled = presented && (IsPaper || !TopMost || (_apiIsOpenCodeGo && go != null
                 && go.Rolling.ResetsAt.HasValue && go.Rolling.ResetsAt.Value > DateTimeOffset.UtcNow));
         }
     }

@@ -1,15 +1,20 @@
 using System;
+using System.Collections.ObjectModel;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
+using CodexToolsHost.Model;
 using CodexToolsHost.Paper;
+using CodexToolsHost.Quota;
+using CodexToolsHost.Usage;
 
 namespace CodexToolsHost.UI
 {
     internal sealed class PaperSettingsPanel : UserControl
     {
-        private static readonly string[] PageNames = { "额度", "用量曲线", "便签", "启动页" };
+        private static readonly string[] PageNames = { "双平台额度", "编码热力", "便签", "启动页" };
         private readonly PaperSync _sync;
+        private readonly AppConfig _config;
         private readonly ComboBox _page = new ComboBox { Name = "paperPage", DropDownStyle = ComboBoxStyle.DropDownList, Width = 135 };
         private readonly PictureBox _preview = new PictureBox { Width = 202, Height = 202, BorderStyle = BorderStyle.FixedSingle,
             SizeMode = PictureBoxSizeMode.CenterImage, BackColor = Color.White, Margin = Padding.Empty };
@@ -21,17 +26,24 @@ namespace CodexToolsHost.UI
         private readonly Label _editorHint = new Label { Dock = DockStyle.Fill, AutoSize = true };
         private readonly Label _status = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label _result = new Label { AutoSize = true, Dock = DockStyle.Fill };
-        private readonly Button _refresh = new Button { AutoSize = true, Text = "更新额度与曲线" };
+        private readonly Button _refresh = new Button { AutoSize = true, Text = "更新额度与热力图" };
+        private readonly CheckBox _showQuotaReset = new CheckBox { Name = "paperShowQuotaReset", AutoSize = true,
+            Text = "显示额度重置时刻", Margin = new Padding(0, 8, 0, 0) };
         private readonly Button _send = new Button { AutoSize = true, Text = "同步便签" };
         private readonly Button _preset = new Button { AutoSize = true, Text = "恢复预设文字" };
         private readonly Timer _timer = new Timer { Interval = 1000 };
         private bool _working, _loadingStartup, _startupDirty;
         private PaperStartupState _lastStartupRead;
-        private DateTimeOffset? _previewStatisticsSync;
+        private DateTime _previewDate;
+        private QuotaSnapshot _previewCodex;
+        private AntigravityQuota _previewAntigravity;
+        private ReadOnlyCollection<UsageRow> _previewUsageRows;
+        private bool _previewUsageAvailable;
 
-        public PaperSettingsPanel(PaperSync sync)
+        public PaperSettingsPanel(PaperSync sync, AppConfig config)
         {
             _sync = sync;
+            _config = config;
             Dock = DockStyle.Fill;
             Padding = new Padding(24, 18, 24, 16);
             AutoScroll = true;
@@ -53,6 +65,8 @@ namespace CodexToolsHost.UI
             _page.Margin = new Padding(0, 0, 0, 10);
             previewPane.Controls.Add(_page);
             previewPane.Controls.Add(_preview);
+            _showQuotaReset.Checked = config.PaperShowQuotaReset;
+            previewPane.Controls.Add(_showQuotaReset);
             layout.Controls.Add(previewPane, 0, 1);
 
             var editor = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, RowCount = 4, ColumnCount = 1 };
@@ -90,6 +104,7 @@ namespace CodexToolsHost.UI
             _page.SelectedIndexChanged += delegate
             {
                 bool startup = EditingStartup;
+                _showQuotaReset.Visible = _page.SelectedIndex == 0;
                 _note.Visible = !startup;
                 _startup.Visible = _preset.Visible = startup;
                 _send.Text = startup ? "同步启动页" : "同步便签";
@@ -103,6 +118,7 @@ namespace CodexToolsHost.UI
                 UpdatePreview(true);
                 UpdateStatus();
             };
+            _showQuotaReset.CheckedChanged += delegate { ChangeQuotaReset(); };
             _note.TextChanged += delegate
             {
                 if (_page.SelectedIndex != 2) _page.SelectedIndex = 2;
@@ -126,8 +142,7 @@ namespace CodexToolsHost.UI
                     ReadStartup();
                 }
                 UpdateStatus();
-                if (_page.SelectedIndex < 2 && _previewStatisticsSync != _sync.LastStatisticsSync)
-                    UpdatePreview(false);
+                if (StatisticsPreviewChanged()) UpdatePreview(false);
             };
             _timer.Start();
             _page.SelectedIndex = 0;
@@ -145,6 +160,27 @@ namespace CodexToolsHost.UI
 
         private static string EditorText(string text) { return text.Replace("\n", "\r\n"); }
 
+        private void ChangeQuotaReset()
+        {
+            _config.PaperShowQuotaReset = _showQuotaReset.Checked;
+            UpdatePreview(true);
+            if (_sync != null) _sync.QueueQuotaUpdate();
+            try { _config.Save(); }
+            catch (IOException) { _result.Text = "无法保存重置时刻设置。"; }
+            catch (UnauthorizedAccessException) { _result.Text = "无法保存重置时刻设置。"; }
+        }
+
+        private bool StatisticsPreviewChanged()
+        {
+            if (_page.SelectedIndex == 0)
+                return _previewDate != DateTime.Today || _previewCodex != _sync.CodexQuota ||
+                    _previewAntigravity != _sync.AntigravityQuota;
+            if (_page.SelectedIndex != 1) return false;
+            var report = _sync.Usage;
+            return _previewDate != DateTime.Today || _previewUsageRows != report.Rows ||
+                _previewUsageAvailable != report.ActivitySourceAvailable;
+        }
+
         private void ReadStartup()
         {
             var saved = _sync.Startup;
@@ -160,13 +196,13 @@ namespace CodexToolsHost.UI
             if (_working || _sync == null || !_sync.IsReady) return;
             _working = true;
             UpdateStatus();
-            _result.Text = "正在更新额度和用量曲线…";
+            _result.Text = "正在更新额度和编码热力图…";
             try
             {
                 await _sync.RefreshAsync();
                 if (!IsDisposed)
                 {
-                    _result.Text = _sync.IsReady ? "额度与曲线已发送。" : "设备已断开。";
+                    _result.Text = _sync.IsReady ? "额度与热力图已更新。" : "设备已断开。";
                     UpdatePreview(false);
                 }
             }
@@ -239,15 +275,20 @@ namespace CodexToolsHost.UI
                     bitmap = saved != null && saved.Text == _note.Text
                         ? saved.Frame.Pixels : PaperRender.Note(_note.Text, now);
                 }
-                else if (_sync != null)
-                {
-                    bitmap = _sync.Render((byte)_page.SelectedIndex, null, now);
-                    _previewStatisticsSync = _sync.LastStatisticsSync;
-                }
                 else if (_page.SelectedIndex == 0)
-                    bitmap = PaperRender.Quota(null, now);
+                {
+                    _previewCodex = _sync == null ? null : _sync.CodexQuota;
+                    _previewAntigravity = _sync == null ? null : _sync.AntigravityQuota;
+                    bitmap = PaperRender.QuotaDual(_previewCodex, _previewAntigravity, now, _config.PaperShowQuotaReset);
+                }
                 else
-                    bitmap = PaperRender.Curve(null, now);
+                {
+                    var report = _sync == null ? null : _sync.Usage;
+                    _previewUsageRows = report == null ? null : report.Rows;
+                    _previewUsageAvailable = report != null && report.ActivitySourceAvailable;
+                    bitmap = PaperRender.Heatmap(report, now);
+                }
+                _previewDate = now.LocalDateTime.Date;
                 var old = _preview.Image;
                 _preview.Image = PaperRender.Preview(bitmap);
                 if (old != null) old.Dispose();
@@ -264,13 +305,13 @@ namespace CodexToolsHost.UI
             _preset.Enabled = !_working;
             var state = ready ? _sync.Status : null;
             _status.Text = !ready ? "等待连接 R0.2" :
-                state == null ? "R0.2 已连接 · 额度和曲线每 3 分钟更新" :
+                state == null ? "R0.2 已连接 · 每 3 分钟更新统计页" :
                 state.DisplayFault ? "屏幕刷新失败。请用侧键切页重试。" :
                 state.Selected < PageNames.Length
                     ? "设备当前页 · " + PageNames[state.Selected] + (state.Rendered != state.Selected ? " · 刷新中" : "")
                     : "R0.2 已连接";
             if (ready && _sync.LastStatisticsSync.HasValue)
-                _status.Text += "    额度与曲线最近发送 " + _sync.LastStatisticsSync.Value.ToString("HH:mm");
+                _status.Text += "    统计页最近同步 " + _sync.LastStatisticsSync.Value.ToString("HH:mm");
             if (EditingStartup && ready && !_sync.IsStartupReady)
                 _status.Text = "升级到 R0.2 固件 0.5 后可同步启动页。";
         }

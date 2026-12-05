@@ -13,20 +13,40 @@ using System.Web.Script.Serialization;
 
 namespace CodexToolsHost.Quota
 {
-    internal sealed class AntigravityQuota
+    public sealed class AntigravityQuota
     {
         private const int MaxReportLength = 64 * 1024;
         // Earlier versions could treat /usage as the prompt for a model turn.
         private static readonly Version FirstReadOnlyUsageVersion = new Version(1, 1, 11);
 
-        internal AntigravityQuota(decimal fiveHourFraction, decimal weeklyFraction)
+        public AntigravityQuota(decimal fiveHourFraction, decimal weeklyFraction)
+            : this(fiveHourFraction, weeklyFraction, null, null, DateTimeOffset.UtcNow, false)
+        {
+        }
+
+        public AntigravityQuota(decimal fiveHourFraction, decimal weeklyFraction,
+            DateTimeOffset? fiveHourResetsAt, DateTimeOffset? weeklyResetsAt, DateTimeOffset observedAt, bool isStale)
         {
             FiveHourFraction = fiveHourFraction;
             WeeklyFraction = weeklyFraction;
+            FiveHourResetsAt = fiveHourResetsAt;
+            WeeklyResetsAt = weeklyResetsAt;
+            ObservedAt = observedAt;
+            IsStale = isStale;
         }
 
-        internal decimal FiveHourFraction { get; private set; }
-        internal decimal WeeklyFraction { get; private set; }
+        public decimal FiveHourFraction { get; private set; }
+        public decimal WeeklyFraction { get; private set; }
+        public DateTimeOffset? FiveHourResetsAt { get; private set; }
+        public DateTimeOffset? WeeklyResetsAt { get; private set; }
+        public DateTimeOffset ObservedAt { get; private set; }
+        public bool IsStale { get; private set; }
+
+        internal AntigravityQuota AsStale()
+        {
+            return IsStale ? this : new AntigravityQuota(FiveHourFraction, WeeklyFraction,
+                FiveHourResetsAt, WeeklyResetsAt, ObservedAt, true);
+        }
 
         internal static string FormatHudWindows(AntigravityQuota quota, bool pixel)
         {
@@ -131,9 +151,12 @@ namespace CodexToolsHost.Quota
                     return null;
                 var groups = Objects(QuotaParser.Dict(command, "data"), "groups");
                 var buckets = groups.SelectMany(group => Objects(group, "buckets")).ToArray();
-                decimal? fiveHour = ReadBucket(buckets, "gemini-5h", "5h");
-                decimal? weekly = ReadBucket(buckets, "gemini-weekly", "weekly");
-                return fiveHour.HasValue && weekly.HasValue ? new AntigravityQuota(fiveHour.Value, weekly.Value) : null;
+                DateTimeOffset? fiveHourReset, weeklyReset;
+                decimal? fiveHour = ReadBucket(buckets, "gemini-5h", "5h", out fiveHourReset);
+                decimal? weekly = ReadBucket(buckets, "gemini-weekly", "weekly", out weeklyReset);
+                return fiveHour.HasValue && weekly.HasValue
+                    ? new AntigravityQuota(fiveHour.Value, weekly.Value, fiveHourReset, weeklyReset, DateTimeOffset.UtcNow, false)
+                    : null;
             }
             catch (Exception error)
             {
@@ -149,8 +172,10 @@ namespace CodexToolsHost.Quota
             return list == null ? Enumerable.Empty<IDictionary<string, object>>() : list.OfType<IDictionary<string, object>>();
         }
 
-        private static decimal? ReadBucket(IEnumerable<IDictionary<string, object>> buckets, string id, string window)
+        private static decimal? ReadBucket(IEnumerable<IDictionary<string, object>> buckets, string id, string window,
+            out DateTimeOffset? reset)
         {
+            reset = null;
             var matches = buckets.Where(bucket => QuotaParser.Text(bucket, "id") == id).Take(2).ToArray();
             if (matches.Length != 1 || QuotaParser.Text(matches[0], "window") != window) return null;
             object disabled;
@@ -159,7 +184,12 @@ namespace CodexToolsHost.Quota
             if (!matches[0].TryGetValue("remaining_fraction", out number) ||
                 !(number is int || number is long || number is decimal || number is double)) return null;
             decimal fraction = Convert.ToDecimal(number, CultureInfo.InvariantCulture);
-            return fraction >= 0m && fraction <= 1m ? (decimal?)fraction : null;
+            if (fraction < 0m || fraction > 1m) return null;
+            DateTimeOffset timestamp;
+            if (DateTimeOffset.TryParse(QuotaParser.Text(matches[0], "reset_time"), CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind, out timestamp) && timestamp.Year > 1971)
+                reset = timestamp;
+            return fraction;
         }
     }
 }

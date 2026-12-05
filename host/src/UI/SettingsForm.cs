@@ -229,7 +229,7 @@ namespace CodexToolsHost.UI
             if (_bridge.UsesPaper)
             {
                 _paperPage = new TabPage("墨水屏");
-                _paperPanel = new PaperSettingsPanel(_paper);
+                _paperPanel = new PaperSettingsPanel(_paper, _config);
                 _paperPage.Controls.Add(_paperPanel);
                 _tabs.TabPages.Add(_paperPage);
             }

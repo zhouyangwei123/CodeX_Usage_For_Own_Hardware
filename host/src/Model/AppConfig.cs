@@ -88,6 +88,7 @@ namespace CodexToolsHost.Model
             QuotaHudTopMost = true;
             QuotaHudStyle = "pixel";
             PaperHudSizePixels = MinPaperHudSize;
+            PaperShowQuotaReset = true;
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
             UpdateChecksEnabled = true;
@@ -150,6 +151,7 @@ namespace CodexToolsHost.Model
         public string QuotaHudStyle { get; set; }
         public bool PaperHudFollowBoard { get; set; }
         public int PaperHudSizePixels { get; set; }
+        public bool PaperShowQuotaReset { get; set; }
         public bool QuotaHudChartExpanded { get; set; }
         public string UsageDisplayScope { get; set; }
         public bool UpdateChecksEnabled { get; set; }
@@ -260,6 +262,7 @@ namespace CodexToolsHost.Model
                 PaperHudSizePixels = NormalizePaperHudSize(PaperHudSizePixels);
                 values["paperHudFollowBoard"] = PaperHudFollowBoard;
                 values["paperHudSizePixels"] = PaperHudSizePixels;
+                values["paperShowQuotaReset"] = PaperShowQuotaReset;
             }
             values["quotaHudChartExpanded"] = QuotaHudChartExpanded;
             values["usageDisplayScope"] = NormalizeUsageScope(UsageDisplayScope);
@@ -415,6 +418,7 @@ namespace CodexToolsHost.Model
             {
                 PaperHudFollowBoard = ReadBool(values, "paperHudFollowBoard") ?? false;
                 PaperHudSizePixels = NormalizePaperHudSize(ReadInt(values, "paperHudSizePixels") ?? PaperHudSizePixels);
+                PaperShowQuotaReset = ReadBool(values, "paperShowQuotaReset") ?? true;
             }
             QuotaHudChartExpanded = ReadBool(values, "quotaHudChartExpanded") ?? true;
             UsageDisplayScope = NormalizeUsageScope(ReadString(values, "usageDisplayScope"));

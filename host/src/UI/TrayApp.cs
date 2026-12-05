@@ -17,6 +17,7 @@ namespace CodexToolsHost.UI
         private readonly LocalUsageService _usage;
         private readonly ReleaseUpdateService _updates;
         private readonly PaperSync _paper;
+        private readonly AntigravityQuotaService _antigravity;
         private readonly NotifyIcon _icon;
         private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _statusItem;
@@ -45,7 +46,11 @@ namespace CodexToolsHost.UI
                 codexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
             _usage = new LocalUsageService(codexHome);
             _bridge.UsageSource = _usage;
-            if (_bridge.UsesPaper) _paper = new PaperSync(_bridge, _usage, Path.GetDirectoryName(config.ConfigPath));
+            if (_bridge.UsesPaper)
+            {
+                _antigravity = new AntigravityQuotaService();
+                _paper = new PaperSync(_bridge, _usage, Path.GetDirectoryName(config.ConfigPath), config, _antigravity);
+            }
             _updates = new ReleaseUpdateService(typeof(TrayApp).Assembly.GetName().Version,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     _bridge.UsesPaper ? "CodexToolsHost-R02" : "CodexToolsHost", "cache"), _bridge.UsesPaper);
@@ -142,7 +147,12 @@ namespace CodexToolsHost.UI
             _updateItem.Click += delegate { OpenSettings(); _settingsForm.ShowUpdates(); };
             refreshItem.Click += async delegate
             {
-                if (_paper == null || !_paper.IsReady) { _bridge.RefreshQuota(); return; }
+                if (_paper == null || !_paper.IsReady)
+                {
+                    _bridge.RefreshQuota();
+                    if (_antigravity != null) await _antigravity.RefreshNowAsync();
+                    return;
+                }
                 try { await _paper.RefreshAsync(); }
                 catch (IOException ex) { ShowPaperMenuNotice(ex.Message); }
                 catch (Exception) { ShowPaperMenuNotice("墨水屏同步失败"); }
@@ -166,10 +176,11 @@ namespace CodexToolsHost.UI
 
             _bridge.Start();
             _quotaHud = new QuotaHudForm(_config, _bridge.Codex, _bridge.DeepSeek,
-                delegate { _bridge.RefreshQuota(); }, _bridge, _usage, _paper, AntigravityQuota.ReadCurrent);
+                delegate { _bridge.RefreshQuota(); }, _bridge, _usage, _paper, _antigravity);
             _quotaHud.ChartExpansionChanged += delegate { UpdateHudMenuChecks(); SyncSettingsHud(); };
             _quotaHud.PaperNoteEditRequested += OpenPaperNoteEditor;
             if (_config.QuotaHudVisible) _quotaHud.ShowPassive();
+            if (_antigravity != null) _antigravity.Start();
             _usage.Start();
             _updates.Changed += OnUpdateChanged;
             _updates.Start(_config.UpdateChecksEnabled);
@@ -331,6 +342,7 @@ namespace CodexToolsHost.UI
             _servicesDisposed = true;
             if (_settingsForm != null) { _settingsForm.Dispose(); _settingsForm = null; }
             if (_paper != null) _paper.Dispose();
+            if (_antigravity != null) _antigravity.Dispose();
             _usage.Dispose();
             _updates.Changed -= OnUpdateChanged;
             _updates.Dispose();

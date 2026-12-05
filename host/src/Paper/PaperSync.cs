@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
 using CodexToolsHost.Protocol;
+using CodexToolsHost.Quota;
 using CodexToolsHost.Usage;
 
 namespace CodexToolsHost.Paper
@@ -17,6 +18,8 @@ namespace CodexToolsHost.Paper
         private const int StartupRetryLimit = 2;
         private readonly BridgeService _bridge;
         private readonly LocalUsageService _usage;
+        private readonly AppConfig _config;
+        private readonly AntigravityQuotaService _antigravity;
         private readonly Timer _timer;
         private readonly object _gate = new object();
         private readonly object _noteWrite = new object();
@@ -35,15 +38,24 @@ namespace CodexToolsHost.Paper
         private PaperFrame _startupFrame;
 
         public PaperSync(BridgeService bridge, LocalUsageService usage, string profileDirectory = null)
+            : this(bridge, usage, profileDirectory, null, null)
+        {
+        }
+
+        public PaperSync(BridgeService bridge, LocalUsageService usage, string profileDirectory, AppConfig config,
+            AntigravityQuotaService antigravity)
         {
             _bridge = bridge;
             _usage = usage;
+            _config = config;
+            _antigravity = antigravity;
             if (!string.IsNullOrEmpty(profileDirectory))
                 _notePath = Path.Combine(profileDirectory, "paper-note.bin");
             _note = PaperNoteCache.Read(_notePath);
-            _timer = new Timer(_ => Observe(RefreshAsync()), null, Timeout.Infinite, Timeout.Infinite);
+            _timer = new Timer(_ => Observe(RefreshStatistics()), null, Timeout.Infinite, Timeout.Infinite);
             _bridge.PaperIdentified += OnIdentification;
             _bridge.Codex.Changed += OnQuotaChanged;
+            if (_antigravity != null) _antigravity.Changed += QueueQuotaUpdate;
             if (bridge.CanSyncPaper) OnIdentification();
         }
 
@@ -58,6 +70,9 @@ namespace CodexToolsHost.Paper
         }
         public PaperStatus Status { get { return _bridge.Paper.Status; } }
         public PaperStartupState Startup { get { return IsStartupReady ? _bridge.Paper.Startup : null; } }
+        internal QuotaSnapshot CodexQuota { get { return _bridge.Codex.Quota; } }
+        internal AntigravityQuota AntigravityQuota { get { return _antigravity == null ? null : _antigravity.Current; } }
+        internal UsageReport Usage { get { return _usage.Report; } }
         internal PaperNoteCache Note { get { lock (_gate) return _note; } }
         public DateTimeOffset? LastStatisticsSync
         {
@@ -117,12 +132,29 @@ namespace CodexToolsHost.Paper
 
         public byte[] Render(byte page, string note, DateTimeOffset now)
         {
-            if (page == 0) return PaperRender.Quota(_bridge.Codex.Quota, now);
-            if (page == 1) return PaperRender.Curve(_usage.Report, now);
+            if (page == 0) return RenderQuota(CodexQuota, now);
+            if (page == 1) return PaperRender.Heatmap(Usage, now);
             return PaperRender.Note(note, now);
         }
 
-        public Task RefreshAsync()
+        private byte[] RenderQuota(QuotaSnapshot codex, DateTimeOffset now)
+        {
+            return PaperRender.QuotaDual(codex, AntigravityQuota, now, _config == null || _config.PaperShowQuotaReset);
+        }
+
+        public async Task RefreshAsync()
+        {
+            if (!IsReady) return;
+            Task antigravity = _antigravity == null ? null : _antigravity.RefreshNowAsync();
+            await RefreshStatistics().ConfigureAwait(false);
+            if (antigravity != null)
+            {
+                await antigravity.ConfigureAwait(false);
+                await RefreshQuotaPageAsync().ConfigureAwait(false);
+            }
+        }
+
+        private Task RefreshStatistics()
         {
             lock (_gate)
             {
@@ -142,10 +174,10 @@ namespace CodexToolsHost.Paper
             try
             {
                 // The quota page releases the board's startup screen even when the data sources are still opening.
-                if (initial && !SendStatisticsPage(identity, 0, true)) return;
-                var quota = RefreshPageAsync(identity, 0, _bridge.Codex.RefreshQuotaAsync, initial);
-                var curve = RefreshPageAsync(identity, 1, _usage.RefreshAsync, initial);
-                bool[] sent = await Task.WhenAll(quota, curve).ConfigureAwait(false);
+                if (initial && !SendStatisticsPage(identity, 0)) return;
+                var quota = RefreshPageAsync(identity, 0, _bridge.Codex.RefreshQuotaAsync);
+                var heatmap = RefreshPageAsync(identity, 1, _usage.RefreshAsync);
+                bool[] sent = await Task.WhenAll(quota, heatmap).ConfigureAwait(false);
                 lock (_gate)
                     if (sent[0] && sent[1] && IsCurrent(identity)) _lastStatisticsSync = DateTimeOffset.Now;
             }
@@ -156,14 +188,14 @@ namespace CodexToolsHost.Paper
             }
         }
 
-        private async Task<bool> RefreshPageAsync(R02DeviceInfo identity, byte page, Func<Task> refresh, bool initial)
+        private async Task<bool> RefreshPageAsync(R02DeviceInfo identity, byte page, Func<Task> refresh)
         {
             try { await refresh().ConfigureAwait(false); }
             catch { /* The source publishes its last available snapshot. */ }
-            return SendStatisticsPage(identity, page, initial);
+            return SendStatisticsPage(identity, page);
         }
 
-        private bool SendStatisticsPage(R02DeviceInfo identity, byte page, bool skipUnchanged)
+        private bool SendStatisticsPage(R02DeviceInfo identity, byte page)
         {
             lock (_statisticsWrite)
             {
@@ -175,9 +207,9 @@ namespace CodexToolsHost.Paper
                 }
                 var quota = page == 0 ? _bridge.Codex.Quota : null;
                 var now = DateTimeOffset.Now;
-                byte[] pixels = page == 0 ? PaperRender.Quota(quota, now) : PaperRender.Curve(_usage.Report, now);
+                byte[] pixels = page == 0 ? RenderQuota(quota, now) : Render(page, null, now);
                 var status = _bridge.Paper.Status;
-                PaperFrame frame = skipUnchanged && previous != null && (status == null || !status.DisplayFault)
+                PaperFrame frame = previous != null && (status == null || !status.DisplayFault)
                     && previous.Pixels.SequenceEqual(pixels)
                     ? previous : new PaperFrame(pixels, _bridge.Paper.SendPage(page, pixels, false));
                 lock (_gate)
@@ -207,7 +239,7 @@ namespace CodexToolsHost.Paper
             Observe(Task.Run(delegate
             {
                 bool sent = false;
-                try { sent = SendStatisticsPage(identity, 0, true); }
+                try { sent = SendStatisticsPage(identity, 0); }
                 catch (IOException) { RetryStartup(identity); throw; }
                 finally
                 {
@@ -215,6 +247,19 @@ namespace CodexToolsHost.Paper
                 }
                 if (sent) OnQuotaChanged();
             }));
+        }
+
+        internal void QueueQuotaUpdate()
+        {
+            Observe(RefreshQuotaPageAsync());
+        }
+
+        private Task RefreshQuotaPageAsync()
+        {
+            var identity = _bridge.PaperIdentity;
+            lock (_gate)
+                if (!IsCurrent(identity)) return Task.FromResult(false);
+            return Task.Run(() => SendStatisticsPage(identity, 0));
         }
 
         private bool IsCurrent(R02DeviceInfo identity)
@@ -292,6 +337,7 @@ namespace CodexToolsHost.Paper
         {
             _bridge.PaperIdentified -= OnIdentification;
             _bridge.Codex.Changed -= OnQuotaChanged;
+            if (_antigravity != null) _antigravity.Changed -= QueueQuotaUpdate;
             lock (_gate)
             {
                 _disposed = true;

@@ -28,6 +28,8 @@ namespace CodexToolsHost.Usage
         public ReadOnlyCollection<UsageRow> Rows { get; internal set; }
         // Canonical numeric deltas only, before daily grouping. Never log bodies or session labels.
         public ReadOnlyCollection<UsageActivityEvent> RecentActivity { get; internal set; }
+        // The curve retains just over an hour of raw events. Keep a separate bounded daily histogram.
+        internal ReadOnlyCollection<decimal> TodayHourlyTokens { get; set; }
         public DateTimeOffset? LastObservedEventAt { get; internal set; }
         // A readable empty source is available; incomplete/failed scans must not imply observed zero.
         public bool ActivitySourceAvailable { get; internal set; }

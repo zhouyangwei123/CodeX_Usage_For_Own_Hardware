@@ -111,6 +111,8 @@ namespace CodexToolsHost.Usage
                 lastReport = new UsageReport { Rows = lastReport.Rows,
                     TokenSpeed = speed.Snapshot(scanTime, sourceAvailable && pending == 0),
                     RecentActivity = lastReport.RecentActivity.Where(x => x.Time >= scanTime.AddSeconds(-UsageActivity.RetentionSeconds)).ToList().AsReadOnly(),
+                    TodayHourlyTokens = lastReport.UpdatedAt.LocalDateTime.Date == scanTime.LocalDateTime.Date
+                        ? lastReport.TodayHourlyTokens : null,
                     LastObservedEventAt = lastReport.LastObservedEventAt, ActivitySourceAvailable = sourceAvailable, IsScanComplete = complete,
                     Warnings = warnings.OrderBy(x => x).ToList().AsReadOnly(), UpdatedAt = scanTime,
                     FilesDiscovered = paths.Count, FilesPending = pending, BytesRead = read };
@@ -186,11 +188,15 @@ namespace CodexToolsHost.Usage
                         Model = item.Model, InputTokens = delta.Input, CachedInputTokens = delta.Cache, OutputTokens = delta.Output, ReasoningOutputTokens = delta.Reasoning });
                 }
             }
-            List<UsageRow> grouped = rows.GroupBy(x => new { x.Day, x.SessionId, x.Model }).Select(x => UsageReport.Sum(x, x.Key.SessionId, x.Key.Model))
+            var observed = rows.Where(x => x.LastActivity <= scanTime);
+            List<UsageRow> grouped = observed.GroupBy(x => new { x.Day, x.SessionId, x.Model }).Select(x => UsageReport.Sum(x, x.Key.SessionId, x.Key.Model))
                 .OrderByDescending(x => x.LastActivity).ToList();
-            List<UsageActivityEvent> recent = rows.Where(x => x.LastActivity >= scanTime.AddSeconds(-UsageActivity.RetentionSeconds) && x.LastActivity <= scanTime)
+            var todayHourly = new decimal[24];
+            foreach (UsageRow row in observed.Where(x => x.Day == scanTime.LocalDateTime.Date))
+                todayHourly[row.LastActivity.LocalDateTime.Hour] += (decimal)row.InputTokens + row.OutputTokens;
+            List<UsageActivityEvent> recent = observed.Where(x => x.LastActivity >= scanTime.AddSeconds(-UsageActivity.RetentionSeconds))
                 .OrderBy(x => x.LastActivity).Select(x => new UsageActivityEvent { Time = x.LastActivity, InputTokens = x.InputTokens, OutputTokens = x.OutputTokens }).ToList();
-            DateTimeOffset? lastEvent = rows.Where(x => x.LastActivity <= scanTime).Select(x => (DateTimeOffset?)x.LastActivity).Max();
+            DateTimeOffset? lastEvent = observed.Select(x => (DateTimeOffset?)x.LastActivity).Max();
             nextFutureEvent = rows.Where(x => x.LastActivity > scanTime).Select(x => (DateTimeOffset?)x.LastActivity).Min();
             activityOmittedThrough = null;
             if (recent.Count > UsageActivity.MaximumEvents)
@@ -205,6 +211,7 @@ namespace CodexToolsHost.Usage
             bool scanComplete = sourceAvailable && !HasCoverageWarnings(warnings);
             AddBoundaryWarning(warnings);
             lastReport = new UsageReport { Rows = grouped.AsReadOnly(), RecentActivity = recent.AsReadOnly(), LastObservedEventAt = lastEvent,
+                TodayHourlyTokens = Array.AsReadOnly(todayHourly),
                 TokenSpeed = speed.Snapshot(scanTime, sourceAvailable && pending == 0),
                 ActivitySourceAvailable = sourceAvailable, IsScanComplete = scanComplete,
                 Warnings = warnings.OrderBy(x => x).ToList().AsReadOnly(), UpdatedAt = scanTime,

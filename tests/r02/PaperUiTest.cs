@@ -6,7 +6,6 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -105,7 +104,8 @@ internal static class PaperUiTest
         string profile = Path.Combine(args[0], "fixture-config-" + Guid.NewGuid().ToString("N"));
         var config = AppConfig.LoadR02(profile);
         if (config.SerialPort != "auto") throw new Exception("New R0.2 configuration must auto-discover the board");
-        if (config.QuotaHudStyle != "pixel") throw new Exception("New R0.2 profile must default to pixel style");
+        if (config.QuotaHudStyle != "pixel" || !config.PaperShowQuotaReset)
+            throw new Exception("New R0.2 profiles must default to pixel style and visible quota resets");
         File.WriteAllText(config.ConfigPath, "{\"configVersion\":11,\"quotaHudStyle\":\"glass\",\"quotaHudX\":37}");
         config = AppConfig.LoadR02(profile);
         if (config.QuotaHudStyle != "pixel" || config.QuotaHudX != 37 || !config.NeedsSave)
@@ -123,7 +123,8 @@ internal static class PaperUiTest
         using (var bridge = new BridgeService(config, true))
         using (var usage = LayoutUsage(profile))
         using (var updates = new ReleaseUpdateService(new Version(0, 6, 9), Path.Combine(profile, "updates"), true))
-        using (var form = new SettingsForm(config, bridge, usage, updates))
+        using (var sync = new PaperSync(bridge, usage, profile, config, null))
+        using (var form = new SettingsForm(config, bridge, usage, updates, sync))
         {
             SetQuotaExample(bridge);
             form.StartPosition = FormStartPosition.Manual;
@@ -157,12 +158,13 @@ internal static class PaperUiTest
                 throw new Exception("The mirror preferences or independent sizes were not saved");
             tabs.SelectedIndex = 1;
             Application.DoEvents();
+            var paperSelector = form.Controls.Find("paperPage", true).OfType<ComboBox>().Single();
+            CheckStatisticsPreview(form, paperSelector, bridge, usage, profile);
             using (var preview = new Bitmap(form.Width, form.Height))
             {
                 form.DrawToBitmap(preview, new Rectangle(Point.Empty, form.Size));
                 preview.Save(Path.Combine(args[0], "winforms-paper.png"), ImageFormat.Png);
             }
-            var paperSelector = form.Controls.Find("paperPage", true).OfType<ComboBox>().Single();
             paperSelector.SelectedIndex = PaperClient.StartupPage;
             var startupText = form.Controls.Find("startupText", true).OfType<TextBox>().Single();
             if (!startupText.Visible || !startupText.Text.StartsWith("Let us go then, you and I,"))
@@ -205,6 +207,34 @@ internal static class PaperUiTest
         CheckDesktop(config, pixels, args[0]);
         Console.WriteLine("PASS R0.2 configuration migration, independent sizes, two native panels, and upgrade close guard");
         return 0;
+    }
+
+    private static void CheckStatisticsPreview(SettingsForm form, ComboBox pages, BridgeService bridge,
+        LocalUsageService usage, string profile)
+    {
+        var toggle = form.Controls.Find("paperShowQuotaReset", true).OfType<CheckBox>().Single();
+        var preview = Descendants(pages.Parent).OfType<PictureBox>().Single();
+        if (!toggle.Visible || !toggle.Checked) throw new Exception("The quota preview must expose the saved reset option");
+        toggle.Checked = false;
+        using (Bitmap expected = PaperRender.Preview(PaperRender.QuotaDual(bridge.Codex.Quota, null, DateTimeOffset.Now, false)))
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
+        if (AppConfig.LoadR02(profile).PaperShowQuotaReset) throw new Exception("The quota reset option did not persist");
+        pages.SelectedIndex = 1;
+        if (toggle.Visible) throw new Exception("The reset option belongs only to the quota preview");
+        using (Bitmap expected = PaperRender.Preview(PaperRender.Heatmap(usage.Report, DateTimeOffset.Now)))
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
+        pages.SelectedIndex = 0;
+        toggle.Checked = true;
+        Console.WriteLine("PASS reset visibility updates the live 200 px preview and saved profile, and Page 1 previews the heatmap");
+    }
+
+    private static void CheckPreviewPixels(Bitmap actual, Bitmap expected)
+    {
+        if (actual.Size != expected.Size) throw new Exception("Preview must use native dimensions");
+        for (int y = 0; y < actual.Height; y++)
+            for (int x = 0; x < actual.Width; x++)
+                if (actual.GetPixel(x, y) != expected.GetPixel(x, y))
+                    throw new Exception("Settings preview differs from the paper renderer");
     }
 
     private static void CheckPaperQuotaFooter(byte[] pixels, string output)
@@ -431,23 +461,19 @@ internal static class PaperUiTest
         config.QuotaHudOpacity = .5d;
         config.QuotaHudScalePercent = 60;
         config.QuotaHudStyle = "paper";
-        var geminiType = assembly.GetType("CodexToolsHost.Quota.AntigravityQuota");
-        object sampleQuota = CreateInternal(geminiType, .6m, .8m);
         int geminiReads = 0;
-        Func<object> sampleReader = delegate
+        Func<AntigravityQuota> sampleReader = delegate
         {
             System.Threading.Interlocked.Increment(ref geminiReads);
-            return sampleQuota;
+            return new AntigravityQuota(.6m, .8m);
         };
-        Delegate readGemini = Expression.Lambda(typeof(Func<>).MakeGenericType(geminiType),
-            Expression.Convert(Expression.Invoke(Expression.Constant(sampleReader)), geminiType)).Compile();
+        using (var antigravity = new AntigravityQuotaService(sampleReader))
         using (var bridge = new BridgeService(config, true))
         using (var usage = new LocalUsageService(Path.Combine(output, "no-live-usage")))
-        using (var sync = new PaperSync(bridge, usage, profileDirectory))
+        using (var sync = new PaperSync(bridge, usage, profileDirectory, config, antigravity))
         using (var hud = (QuotaHudForm)CreateInternal(typeof(QuotaHudForm), config, bridge.Codex,
-            bridge.DeepSeek, new Action(delegate { }), bridge, usage, sync, readGemini))
+            bridge.DeepSeek, new Action(delegate { }), bridge, usage, sync, antigravity))
         {
-            typeof(QuotaHudForm).GetField("_nextGeminiRefresh", Instance).SetValue(hud, DateTimeOffset.UtcNow.AddHours(1));
             var follow = typeof(PaperSync).GetMethod("GetFollowFrame", Instance);
             byte[] status = { 1, 2, 0, 4, 0, 0, 0, 0 };
             Array.Copy(BitConverter.GetBytes(crc), 0, status, 4, 4);
@@ -462,7 +488,7 @@ internal static class PaperUiTest
             var paperField = typeof(QuotaHudForm).GetField("_paperFrame", Instance).GetValue(hud);
             if (paperField == null || !(paperField.GetType().GetField("Pixels", Instance).GetValue(paperField) as byte[]).SequenceEqual(pixels))
                 throw new Exception("The fixed note did not keep its original pixels offline");
-            CheckGeminiFooterUpdates(hud);
+            CheckGeminiFooterUpdates(hud, antigravity);
             CheckFooterUpdates(hud, bridge);
             int editCount = 0;
             var edit = typeof(QuotaHudForm).GetEvent("PaperNoteEditRequested", Instance);
@@ -516,7 +542,7 @@ internal static class PaperUiTest
             }
             Console.WriteLine("PASS native note double-click opens the editor, focuses the body and retains the draft");
             config.PaperHudFollowBoard = false;
-            CheckGeminiDesktopModes(hud, config, output);
+            CheckGeminiDesktopModes(hud, config, antigravity, output);
             if (geminiReads != 1)
                 throw new Exception("Switching or expanding a desktop style made another Gemini query");
             config.QuotaHudStyle = "paper";
@@ -536,13 +562,12 @@ internal static class PaperUiTest
         Console.WriteLine("PASS offline note reload and CRC matching; layered WinForms opacity stayed at 50% for paper, pixel and glass");
     }
 
-    private static void CheckGeminiDesktopModes(QuotaHudForm hud, AppConfig config, string output)
+    private static void CheckGeminiDesktopModes(QuotaHudForm hud, AppConfig config, AntigravityQuotaService antigravity, string output)
     {
         var type = typeof(QuotaHudForm);
-        var displayTimer = (Timer)type.GetField("_displayTimer", Instance).GetValue(hud);
-        var quotaField = type.GetField("_geminiQuota", Instance);
+        var quotaField = typeof(AntigravityQuotaService).GetField("_current", Instance);
         var render = type.GetMethod("RenderFrame", Instance);
-        object sharedQuota = quotaField.GetValue(hud);
+        AntigravityQuota sharedQuota = antigravity.Current;
         config.QuotaHudTopMost = true;
         foreach (string style in new[] { "pixel", "glass", "minimal", "classic" })
         {
@@ -550,10 +575,9 @@ internal static class PaperUiTest
             config.QuotaHudStyle = style;
             config.QuotaHudChartExpanded = false;
             RenderNativeHud(hud, "desktop-" + style + "-collapsed.png", output, new Size(252, pixel ? 85 : 134), false);
-            if (!displayTimer.Enabled) throw new Exception(style + " stopped Gemini polling while topmost");
             using (var available = (Bitmap)render.Invoke(hud, null))
             {
-                quotaField.SetValue(hud, null);
+                quotaField.SetValue(antigravity, null);
                 using (var unavailable = (Bitmap)render.Invoke(hud, null))
                 {
                     int rowStart = pixel ? 59 : 46;
@@ -562,7 +586,7 @@ internal static class PaperUiTest
                         Enumerable.Range(12, 228).Any(x => available.GetPixel(x, y) != unavailable.GetPixel(x, y)));
                     if (!changed) throw new Exception(style + " omitted Gemini in the collapsed view");
                 }
-                quotaField.SetValue(hud, sharedQuota);
+                quotaField.SetValue(antigravity, sharedQuota);
             }
 
             var toggle = (Rectangle)type.GetMethod("ToggleHitClient", Instance).Invoke(hud, null);
@@ -594,20 +618,13 @@ internal static class PaperUiTest
         Console.WriteLine("PASS Codex change event repaints the visible desktop quota strip");
     }
 
-    private static void CheckGeminiFooterUpdates(QuotaHudForm hud)
+    private static void CheckGeminiFooterUpdates(QuotaHudForm hud, AntigravityQuotaService antigravity)
     {
         var displayed = typeof(QuotaHudForm).GetField("_frame", Instance);
-        var reading = typeof(QuotaHudForm).GetField("_readingGemini", Instance);
         using (var before = new Bitmap((Bitmap)displayed.GetValue(hud)))
         {
-            typeof(QuotaHudForm).GetField("_nextGeminiRefresh", Instance).SetValue(hud, DateTimeOffset.MinValue);
-            typeof(QuotaHudForm).GetMethod("RefreshGeminiQuota", Instance).Invoke(hud, null);
-            DateTime deadline = DateTime.UtcNow.AddSeconds(4);
-            while ((bool)reading.GetValue(hud) && DateTime.UtcNow < deadline)
-            {
-                Application.DoEvents();
-                System.Threading.Thread.Sleep(10);
-            }
+            if (!antigravity.RefreshNowAsync().Wait(4000)) throw new Exception("Shared Gemini refresh timed out");
+            Application.DoEvents();
             var after = (Bitmap)displayed.GetValue(hud);
             if (after.Size != before.Size || !FooterChanged(before, after))
                 throw new Exception("Gemini refresh must repaint the visible desktop quota strip");
