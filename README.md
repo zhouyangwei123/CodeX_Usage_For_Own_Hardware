@@ -1,4 +1,16 @@
-# CodeX Usage
+# CodeX Usage (R0.2 墨水屏版)
+
+> **分支说明**：默认分支 `main` 现已全面切换为 **R0.2 墨水屏上位机 + STM32G474CCT6 嵌入式固件（App 0.8 / Boot 1.0）**。旧款 128×64 OLED 硬件版本已归档至 [v0.6.3 Release](https://github.com/zhouyangwei123/CodeX_Usage_For_Own_Hardware/releases/tag/v0.6.3) 与 `feat/account-oled-pixel-20261023` 分支，后续不再维护。
+
+- `host/`：Windows WinForms 单文件上位机（`.NET Framework 4.8`，`./host/build.ps1` 输出 `host/release/CodexToolsHost.exe`）。支持双平台（Codex + Antigravity）额度盘、70 天 / 24 小时 1-bit 抖动热力图、每小时统计小票/日报、内置固定微信二维码、自由编排 3 个动态页槽及 Page 3 持久化启动页。
+- `firmware/R02/` & `firmware/bootloader/`：R0.2 墨水屏嵌入式固件源码（STM32G474CCT6，见 [R0.2 固件 0.8 说明](docs/R02-FIRMWARE-0.8.md)）。
+- `tools/build-r02.py` / `tools/install-r02.py`：R0.2 固件编译打包与首次安装工具。
+- `tests/r02/`：上位机测试（`run-host.ps1`）与固件离线测试（`run.ps1 -FirmwareOnly`）。
+
+---
+
+<details>
+<summary>历史记录（旧款 OLED 时代说明存档）</summary>
 
 当前上位机正式版本为 **0.6.3**：默认汇总本机全部会话输出速率，并行相加、全部结束归零，保留分钟用量曲线；短暂额度刷新失败时保留最近成功值。[发布与更新方法](docs/RELEASE-0.6.3.md)、[上位机下载](deliverables/host-0.6.3/README.md)。本轮只发布上位机，未重复USB实机验收；[接入与验证记录](docs/TOKEN_RATE_HOST-20261028.md)。以下保留此前交付基线。
 
@@ -71,3 +83,5 @@ Windows 上位机与 STM32G474 桌面工具的联合仓库。此前交付基线�
 - 固件原样纳管，不修改或烧录。
 
 0.2.0 的连续两小时记录保留在 [历史验证记录](docs/VALIDATION.md)。早期方案见 [docs/NEXT_STAGE.md](docs/NEXT_STAGE.md)，实际交付以当前版本说明为准。
+
+</details>
