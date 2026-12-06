@@ -2,10 +2,11 @@
 #include "protocol.h"
 #include <string.h>
 #include "startup_raster.h"
+#include "static_qr_raster.h"
 
 enum { ACK_OK, ACK_FORMAT, ACK_ORDER, ACK_CRC, ACK_STORAGE };
-enum { ROW_BYTES = 25, KEY_DEBOUNCE_MS = 25, KEY_DOUBLE_MS = 400, BOOT_DISPLAY_MS = 3000 };
-enum key_gesture { KEY_IDLE, KEY_FIRST_DOWN, KEY_WAIT_SECOND, KEY_SECOND_DOWN };
+enum { ROW_BYTES = 25, KEY_DEBOUNCE_MS = 25, KEY_DOUBLE_MS = 400, KEY_LONG_MS = 2000, BOOT_DISPLAY_MS = 3000 };
+enum key_gesture { KEY_IDLE, KEY_FIRST_DOWN, KEY_WAIT_SECOND, KEY_SECOND_DOWN, KEY_LONG_HELD };
 _Static_assert(STARTUP_X_BYTE + STARTUP_ROW_BYTES <= ROW_BYTES, "startup width");
 _Static_assert(STARTUP_Y + STARTUP_ROWS <= R02_IMAGE_SIZE / ROW_BYTES, "startup height");
 _Static_assert(sizeof(startup_raster) == STARTUP_ROW_BYTES * STARTUP_ROWS, "startup asset size");
@@ -22,10 +23,27 @@ static struct {
 
 static uint8_t pages[R02_STARTUP_PAGE][R02_IMAGE_SIZE], startup[R02_STARTUP_RECORD_SIZE];
 static uint8_t refresh_image[R02_IMAGE_SIZE];
-static uint32_t page_crc[R02_STARTUP_PAGE + 1], displayed_crc, key_changed, first_release, boot_visible_since;
+static uint32_t page_crc[R02_TOTAL_PAGES], displayed_crc, key_changed, pressed_since, first_release, boot_visible_since;
 static uint8_t selected, displayed, present, return_page;
 static enum key_gesture key_gesture;
 static bool pending, display_fault, key_raw, key_stable, second_candidate, boot_auto, boot_visible;
+static bool online, reader_mode, startup_return, long_press;
+
+void r02_static_decode(uint8_t *bitmap)
+{
+    const uint8_t *src = static_qr_raster;
+    while (src < static_qr_raster + sizeof(static_qr_raster)) {
+        uint8_t control = *src++;
+        size_t count = (control & 0x7fu) + 1u;
+        if (control & 0x80u) {
+            memset(bitmap, *src++, count);
+        } else {
+            memcpy(bitmap, src, count);
+            src += count;
+        }
+        bitmap += count;
+    }
+}
 
 uint32_t r02_crc32(const uint8_t *bytes, size_t length)
 {
@@ -95,11 +113,12 @@ void r02_pages_init(void)
 {
     selected = R02_STARTUP_PAGE;
     return_page = 0;
-    present = 1u << R02_STARTUP_PAGE;
+    present = (1u << R02_STARTUP_PAGE) | (1u << R02_STATIC_PAGE);
     displayed = 0xffu;
     displayed_crc = key_changed = 0;
     display_fault = key_raw = key_stable = incoming.active = second_candidate = boot_visible = false;
     key_gesture = KEY_IDLE;
+    online = reader_mode = startup_return = long_press = false;
     boot_auto = pending = true;
     for (uint8_t page = 0; page < R02_STARTUP_PAGE; ++page) {
         if (page == R02_NOTE_PAGE && r02_memo_load(pages[page]))
@@ -112,20 +131,74 @@ void r02_pages_init(void)
         startup[R02_IMAGE_SIZE] > R02_STARTUP_TEXT_MAX)
         builtin_startup();
     page_crc[R02_STARTUP_PAGE] = r02_crc32(startup, R02_IMAGE_SIZE);
+    r02_static_decode(refresh_image);
+    page_crc[R02_STATIC_PAGE] = r02_crc32(refresh_image, R02_IMAGE_SIZE);
 }
+
+void r02_pages_set_online(bool connected)
+{
+    online = connected;
+    if (!online) startup_return = false;
+}
+
+void r02_pages_set_reader(bool enabled) { reader_mode = enabled; }
+
+static bool live_pages(void) { return online && (present & 3u) != 0; }
 
 static void single_click(void)
 {
+    if (reader_mode) return;
     boot_auto = false;
-    select_page(selected == R02_STARTUP_PAGE ? return_page : (selected + 1u) % R02_STARTUP_PAGE);
+    if (online && selected == R02_STARTUP_PAGE && startup_return) {
+        startup_return = false;
+        select_page(return_page);
+        return;
+    }
+    static const uint8_t online_order[] = {0, 1, R02_NOTE_PAGE, R02_STATIC_PAGE};
+    static const uint8_t offline_order[] = {R02_STARTUP_PAGE, R02_STATIC_PAGE, R02_NOTE_PAGE};
+    bool live = live_pages();
+    const uint8_t *order = live ? online_order : offline_order;
+    unsigned count = live ? sizeof(online_order) : sizeof(offline_order);
+    unsigned next = 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (order[i] == selected) next = (i + 1) % count;
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t page = order[(next + i) % count];
+        if (present & (1u << page)) {
+            select_page(page);
+            return;
+        }
+    }
 }
 
 static void double_click(void)
 {
+    if (reader_mode) return;
+    if (!online) {
+        single_click();
+        return;
+    }
     boot_auto = false;
     if (selected == R02_STARTUP_PAGE) return;
     return_page = selected;
+    startup_return = true;
     select_page(R02_STARTUP_PAGE);
+}
+
+bool r02_pages_take_long_press(void)
+{
+    bool event = long_press;
+    long_press = false;
+    return event;
+}
+
+void r02_pages_resume(void)
+{
+    incoming.active = false;
+    displayed = 0xffu;
+    displayed_crc = 0;
+    boot_auto = false;
+    pending = true;
 }
 
 void r02_pages_key(bool down, uint32_t tick)
@@ -139,21 +212,31 @@ void r02_pages_key(bool down, uint32_t tick)
     if (key_stable != key_raw && tick - key_changed >= KEY_DEBOUNCE_MS) {
         key_stable = key_raw;
         if (key_stable) {
+            pressed_since = key_changed;
             if (key_gesture == KEY_WAIT_SECOND && second_candidate &&
                 key_changed - first_release <= KEY_DOUBLE_MS + KEY_DEBOUNCE_MS) {
                 key_gesture = KEY_SECOND_DOWN;
-                double_click();
             } else {
                 if (key_gesture == KEY_WAIT_SECOND) single_click();
                 key_gesture = KEY_FIRST_DOWN;
             }
             second_candidate = false;
+        } else if ((key_gesture == KEY_FIRST_DOWN || key_gesture == KEY_SECOND_DOWN) &&
+                   key_changed - pressed_since >= KEY_LONG_MS) {
+            long_press = true;
+            key_gesture = KEY_IDLE;
         } else if (key_gesture == KEY_FIRST_DOWN) {
             first_release = tick;
             key_gesture = KEY_WAIT_SECOND;
         } else {
+            if (key_gesture == KEY_SECOND_DOWN) double_click();
             key_gesture = KEY_IDLE;
         }
+    }
+    if (key_raw && key_stable && (key_gesture == KEY_FIRST_DOWN || key_gesture == KEY_SECOND_DOWN) &&
+        tick - pressed_since >= KEY_LONG_MS) {
+        key_gesture = KEY_LONG_HELD;
+        long_press = true;
     }
     if (key_gesture != KEY_WAIT_SECOND) return;
 
@@ -265,7 +348,7 @@ void r02_pages_poll(uint32_t tick, void (*idle)(void))
         boot_visible = true;
         boot_visible_since = tick;
     }
-    if (boot_auto && (present & 1u) && !key_raw && key_gesture == KEY_IDLE &&
+    if (boot_auto && online && (present & 1u) && !key_raw && key_gesture == KEY_IDLE &&
         (display_fault || (boot_visible && tick - boot_visible_since >= BOOT_DISPLAY_MS))) {
         boot_auto = false;
         select_page(0);
@@ -274,14 +357,16 @@ void r02_pages_poll(uint32_t tick, void (*idle)(void))
     pending = false;
     uint8_t page = selected;
     uint32_t crc = page_crc[page];
-    uint8_t *pixels = page_pixels(page);
-    if (displayed != 0xffu && !display_fault && memcmp(refresh_image, pixels, sizeof(refresh_image)) == 0) {
+    const uint8_t *pixels = page == R02_STATIC_PAGE ? NULL : page_pixels(page);
+    if (displayed != 0xffu && !display_fault && displayed_crc == crc &&
+        (!pixels || memcmp(refresh_image, pixels, sizeof(refresh_image)) == 0)) {
         displayed = page;
         displayed_crc = crc;
         send_status();
         return;
     }
-    memcpy(refresh_image, pixels, sizeof(refresh_image));
+    if (pixels) memcpy(refresh_image, pixels, sizeof(refresh_image));
+    else r02_static_decode(refresh_image);
     display_fault = !r02_panel_refresh(refresh_image, idle);
     displayed = display_fault ? 0xffu : page;
     displayed_crc = display_fault ? 0u : crc;

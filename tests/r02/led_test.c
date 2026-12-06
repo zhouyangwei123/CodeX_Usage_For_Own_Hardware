@@ -60,5 +60,18 @@ int main(void)
         assert(r02_led_step_ms() == waveform[(workingPhase + workingStep * ms) % 2000]);
     assert(r02_led_step_ms() == waveform[workingPhase + 1]);
     puts("PASS working status expires to slow breathing after 6000 ms");
+
+    assert(R02_LED_PWM_HZ == 500);
+    r02_led_reader(R02_LED_READER_WARNING);
+    for (unsigned ms = 0; ms < 600; ++ms) assert(r02_led_step_ms() == 500);
+    r02_led_reader(R02_LED_READER_ACTIVE);
+    for (unsigned ms = 0; ms < 500; ++ms) waveform[ms] = r02_led_step_ms();
+    for (unsigned ms = 0; ms < 500; ++ms) assert(r02_led_step_ms() == waveform[ms]);
+    r02_led_status(2);
+    r02_led_reader(R02_LED_READER_IDLE);
+    for (unsigned ms = 0; ms < 2000; ++ms) waveform[ms] = r02_led_step_ms();
+    for (unsigned ms = 0; ms < 2000; ++ms) assert(r02_led_step_ms() == waveform[ms]);
+    r02_led_reader(R02_LED_READER_OFF);
+    puts("PASS reader overrides host status with 50% steady, 500 ms active, and 2000 ms idle");
     return 0;
 }

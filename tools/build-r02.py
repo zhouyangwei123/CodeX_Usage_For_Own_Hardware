@@ -30,9 +30,9 @@ def build(arm, minor, out):
     core = FW / "Core/Src"
     common = [
         "-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard",
-        "-Os", "-std=c11", "-Wall", "-ffunction-sections", "-fdata-sections",
+        "-Os", "-std=c11", "-Wall", "-Werror", "-ffunction-sections", "-fdata-sections",
         "-DSTM32G474xx", "-DNMT_R02",
-        "-Wl,--gc-sections", "-I" + str(FW / "Core/Inc"),
+        "-Wl,--gc-sections,--fatal-warnings", "-I" + str(FW / "Core/Inc"),
         "-I" + str(FW / "Drivers/CMSIS/Device/ST/STM32G4xx/Include"),
         "-I" + str(FW / "Drivers/CMSIS/Include"),
     ]
@@ -55,7 +55,7 @@ def build(arm, minor, out):
             HAL / "Inc", HAL / "Inc/Legacy", USB / "Core/Inc", USB / "Class/CDC/Inc",
             FW / "USB_Device/App", FW / "USB_Device/Target")),
         *sorted(path.relative_to(ROOT) for path in (ROOT / "firmware/R02").glob("*.c")),
-        *(core / name for name in ("system_stm32g4xx.c", "protocol.c", "firmware_update.c")),
+        *(core / name for name in ("system_stm32g4xx.c", "protocol.c", "firmware_update.c", "syscalls.c")),
         *(FW / "USB_Device/App" / name for name in ("usb_device.c", "usbd_cdc_if.c", "usbd_desc.c")),
         FW / "USB_Device/Target/usbd_conf.c",
         *(USB / "Core/Src" / name for name in ("usbd_core.c", "usbd_ctlreq.c", "usbd_ioreq.c")),
@@ -70,6 +70,8 @@ def build(arm, minor, out):
                             sealer.BOOT, sealer.APP - sealer.BOOT, 0x42544D4E, TARGET)
     app_data = sealer.seal((out / "app.raw.bin").read_bytes(),
                            sealer.APP, sealer.LIMIT - sealer.APP, 0x41544D4E, TARGET)
+    if len(app_data) >= sealer.LIMIT - sealer.APP:
+        raise ValueError("Application-R02.bin must fit strictly within the application partition")
     images = {
         "Bootloader-R02.bin": boot_data,
         "Application-R02.bin": app_data,
@@ -93,7 +95,7 @@ def main():
     """Parse an explicit compiler path and write the versioned package under artifacts."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm-bin", required=True, type=Path)
-    parser.add_argument("--version-minor", type=int, default=8, choices=range(1, 256), metavar="1..255")
+    parser.add_argument("--version-minor", type=int, default=9, choices=range(1, 256), metavar="1..255")
     args = parser.parse_args()
     out = ROOT / "artifacts/r02-firmware" / ("0." + str(args.version_minor))
     out.mkdir(parents=True, exist_ok=True)

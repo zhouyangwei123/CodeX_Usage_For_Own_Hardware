@@ -2,7 +2,7 @@ param([string]$FirmwareDirectory, [switch]$FirmwareOnly)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $FirmwareOnly) {
-    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.8' }
+    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.9' }
     $FirmwareDirectory = (Resolve-Path -LiteralPath $FirmwareDirectory).Path
 }
 $out = Join-Path $repo 'artifacts\r02-tests'
@@ -17,8 +17,18 @@ if ($LASTEXITCODE -ne 0) { throw 'R0.2 image profile failed' }
 & gcc -std=c11 -Wextra -Wall -Werror "-I$inc" "-I$paper" "$PSScriptRoot\pages_test.c" "$paper\pages.c" -o "$out\firmware-pages.exe"
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware page tests compilation failed' }
 $bootBitmap = Join-Path $out 'firmware-startup-default.bin'
-& "$out\firmware-pages.exe" $bootBitmap
+$qrBitmap = Join-Path $out 'firmware-static-qr.bin'
+& "$out\firmware-pages.exe" $bootBitmap "$repo\host\assets\wechat-qr.bin" $qrBitmap
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware page tests failed' }
+
+$readerSources = @("$PSScriptRoot\reader_test.c", "$paper\reader.c", "$paper\reader_ui.c", "$paper\usb_msc.c")
+& gcc -std=c11 -Wextra -Wall -Werror "-I$paper" $readerSources -o "$out\firmware-reader.exe"
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware reader tests compilation failed' }
+$readerBitmap = Join-Path $out 'firmware-reader-screen.bin'
+& "$out\firmware-reader.exe" $readerBitmap
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware reader tests failed' }
+& python "$PSScriptRoot\raster_preview.py" $qrBitmap $readerBitmap
+if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware preview export failed' }
 
 $journalSources = @("$PSScriptRoot\flash_journal_test.c", "$paper\memo.c", "$paper\pages.c")
 & gcc -std=c11 -Wextra -Wall -Werror "-I$PSScriptRoot\native_flash" "-I$inc" "-I$paper" $journalSources -o "$out\firmware-journal.exe"

@@ -134,6 +134,7 @@ bool r02_panel_refresh(const uint8_t *bitmap, void (*idle)(void))
     write_pin(PANEL_DC, false);
     pins(PANEL_CS | PANEL_DC, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL);
     __HAL_RCC_SPI2_CLK_ENABLE();
+    /* APB1 is 64 MHz. BR=3 divides it by 16 for the 4 MHz panel bus. */
     SPI2->CR1 = SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI | SPI_CR1_BR_0 | SPI_CR1_BR_1 |
         SPI_CR1_BIDIMODE | SPI_CR1_BIDIOE;
     SPI2->CR2 = (7u << SPI_CR2_DS_Pos) | SPI_CR2_FRXTH;

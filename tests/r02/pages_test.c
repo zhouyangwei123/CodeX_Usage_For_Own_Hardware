@@ -125,6 +125,27 @@ static void expect_startup_text(const char *text)
            memcmp(frame + 4, text, length) == 0);
 }
 
+static void export_frame(const char *path)
+{
+    FILE *out = fopen(path, "wb");
+    assert(out != NULL);
+    assert(fwrite(shown_bitmap, 1, sizeof(shown_bitmap), out) == sizeof(shown_bitmap));
+    assert(fclose(out) == 0);
+}
+
+static void verify_static(const char *asset)
+{
+    uint8_t original[R02_IMAGE_SIZE];
+    FILE *in = fopen(asset, "rb");
+    assert(in != NULL);
+    assert(fread(original, 1, sizeof(original), in) == sizeof(original) && fgetc(in) == EOF);
+    assert(fclose(in) == 0);
+    assert(memcmp(original, shown_bitmap, sizeof(original)) == 0);
+    uint8_t crc[4];
+    put32(crc, r02_crc32(original, sizeof(original)));
+    assert(memcmp(frame + 4, crc, sizeof(crc)) == 0);
+}
+
 int main(int argc, char **argv)
 {
     memset(image, 0xaa, sizeof(image));
@@ -133,25 +154,21 @@ int main(int argc, char **argv)
     r02_pages_init();
     r02_pages_poll(0, idle);
     r02_pages_poll(1, idle);
-    expect_status(3, 3, 8);
+    expect_status(3, 3, 24);
     expect_startup_text("");
-    if (argc > 1) {
-        FILE *out = fopen(argv[1], "wb");
-        assert(out != NULL);
-        assert(fwrite(shown_bitmap, 1, sizeof(shown_bitmap), out) == sizeof(shown_bitmap));
-        assert(fclose(out) == 0);
-    }
+    if (argc > 1) export_frame(argv[1]);
     assert(draws == 1);
     assert(send_image(0, 0, crc, R02_IMAGE_SIZE - 1) != 0);
     assert(send_image(0, 0, crc ^ 1u, R02_IMAGE_SIZE) != 0);
     r02_pages_poll(500, idle);
     assert(draws == 1);
     assert(send_image(0, 0, crc, R02_IMAGE_SIZE) == 0);
+    r02_pages_set_online(true);
     r02_pages_poll(3000, idle);
-    expect_status(3, 3, 9);
+    expect_status(3, 3, 25);
     r02_pages_poll(3001, idle);
     assert(draws == 2);
-    expect_status(0, 0, 9);
+    expect_status(0, 0, 25);
     assert(send_image(0, 0, crc, R02_IMAGE_SIZE) == 0);
     r02_pages_poll(3100, idle);
     assert(draws == 2);
@@ -159,25 +176,32 @@ int main(int argc, char **argv)
     r02_pages_key(true, 3200);
     r02_pages_key(false, 3209);
     r02_pages_key(false, 3240);
-    expect_status(0, 0, 9);
+    expect_status(0, 0, 25);
     single(3400);
-    expect_status(1, 1, 9);
-    click(4000);
-    r02_pages_poll(4110, idle);
-    expect_status(1, 1, 9);
-    click(4150);
-    r02_pages_poll(4250, idle);
-    expect_status(3, 3, 9);
-    single(4500);
-    expect_status(1, 1, 9);
+    expect_status(4, 4, 25);
+    if (argc > 2) verify_static(argv[2]);
+    if (argc > 3) export_frame(argv[3]);
+    single(4000);
+    expect_status(0, 0, 25);
+    assert(send_image(1, 0, crc, R02_IMAGE_SIZE) == 0);
+    single(4600);
+    expect_status(1, 1, 27);
+    click(5200);
+    r02_pages_poll(5310, idle);
+    expect_status(1, 1, 27);
+    click(5350);
+    r02_pages_poll(5450, idle);
+    expect_status(3, 3, 27);
+    single(5500);
+    expect_status(1, 1, 27);
 
     fail_save = true;
     assert(send_image(2, 1, crc, R02_IMAGE_SIZE) != 0);
-    expect_status(1, 1, 9);
+    expect_status(1, 1, 27);
     fail_save = false;
     assert(send_image(2, 1, crc, R02_IMAGE_SIZE) == 0);
-    r02_pages_poll(5100, idle);
-    expect_status(2, 2, 13);
+    r02_pages_poll(6100, idle);
+    expect_status(2, 2, 31);
     assert(saves == 1);
     memset(image + R02_IMAGE_SIZE, 0, sizeof(image) - R02_IMAGE_SIZE);
     const char startup_text[] = "A custom card";
@@ -198,13 +222,37 @@ int main(int argc, char **argv)
 
     r02_pages_init();
     r02_pages_poll(0, idle);
-    expect_status(3, 3, 12);
+    expect_status(3, 3, 28);
     expect_startup_text(startup_text);
     assert(memcmp(shown_bitmap, image, R02_IMAGE_SIZE) == 0);
     single(100);
-    expect_status(0, 0, 12);
+    expect_status(4, 4, 28);
+    single(700);
+    expect_status(2, 2, 28);
+    single(1300);
+    expect_status(3, 3, 28);
     assert(send_image(2, 0, crc, R02_IMAGE_SIZE) == 0);
     assert(saves == 1);
+
+    has_note = false;
+    r02_pages_init();
+    r02_pages_poll(0, idle);
+    r02_pages_poll(1, idle);
+    r02_pages_poll(3001, idle);
+    expect_status(3, 3, 24);
+    single(3100);
+    expect_status(4, 4, 24);
+    single(3700);
+    expect_status(3, 3, 24);
+
+    has_note = true;
+    r02_pages_init();
+    assert(send_image(0, 0, crc, R02_IMAGE_SIZE) == 0);
+    assert(send_image(1, 0, crc, R02_IMAGE_SIZE) == 0);
+    r02_pages_set_online(true);
+    r02_pages_poll(0, idle);
+    single(100);
+    expect_status(0, 0, 31);
 
     /* A long first press must not spend the gap reserved for the second press. */
     r02_pages_key(true, 1000);
@@ -216,10 +264,10 @@ int main(int argc, char **argv)
     r02_pages_key(false, 1415);
     click(1580);
     r02_pages_poll(1680, idle);
-    expect_status(3, 3, 12);
+    expect_status(3, 3, 31);
 
     single(1800);
-    expect_status(0, 0, 12);
+    expect_status(0, 0, 31);
     /* The second falling edge arrives before the deadline. Its contact bounces
      * across the deadline and settles afterwards. No intermediate page is selected. */
     click(2400);
@@ -227,37 +275,75 @@ int main(int argc, char **argv)
     r02_pages_key(false, 2882);
     r02_pages_key(false, 2885);
     r02_pages_poll(2885, idle);
-    expect_status(0, 0, 12);
+    expect_status(0, 0, 31);
     r02_pages_key(true, 2888);
     r02_pages_key(true, 2913);
     r02_pages_poll(2913, idle);
-    expect_status(3, 3, 12);
+    expect_status(0, 0, 31);
     r02_pages_key(false, 2940);
     r02_pages_key(false, 2965);
     r02_pages_key(false, 3400);
     r02_pages_poll(3400, idle);
-    expect_status(3, 3, 12);
+    expect_status(3, 3, 31);
 
     single(3500);
-    expect_status(0, 0, 12);
+    expect_status(0, 0, 31);
     click(4100);
     r02_pages_key(true, 4578);
     r02_pages_key(false, 4582);
     r02_pages_key(false, 4607);
     r02_pages_poll(4607, idle);
-    expect_status(1, 1, 12);
+    expect_status(1, 1, 31);
     single(4700);
-    expect_status(2, 2, 12);
+    expect_status(2, 2, 31);
+    single(5300);
+    expect_status(4, 4, 31);
+    single(5900);
+    expect_status(0, 0, 31);
+
+    r02_pages_key(true, 6600);
+    r02_pages_key(true, 6625);
+    r02_pages_key(true, 8599);
+    assert(!r02_pages_take_long_press());
+    r02_pages_key(true, 8600);
+    assert(r02_pages_take_long_press() && !r02_pages_take_long_press());
+    r02_pages_key(true, 8900);
+    assert(!r02_pages_take_long_press());
+    r02_pages_key(false, 9000);
+    r02_pages_key(false, 9025);
+    r02_pages_key(false, 9500);
+    expect_status(0, 0, 31);
+    click(9600);
+    r02_pages_key(true, 9800);
+    r02_pages_key(true, 9825);
+    r02_pages_key(true, 11800);
+    assert(r02_pages_take_long_press());
+    r02_pages_key(false, 11850);
+    r02_pages_key(false, 11875);
+    r02_pages_key(false, 12300);
+    expect_status(0, 0, 31);
+    r02_pages_set_reader(true);
+    single(12400);
+    expect_status(0, 0, 31);
+    r02_pages_set_reader(false);
+    int previous_draws = draws;
+    r02_pages_resume();
+    r02_pages_poll(13000, idle);
+    expect_status(0, 0, 31);
+    assert(draws == previous_draws + 1);
 
     r02_pages_init();
+    assert(send_image(0, 0, crc, R02_IMAGE_SIZE) == 0);
+    r02_pages_set_online(true);
     r02_pages_poll(UINT32_MAX - 1000u, idle);
     single(UINT32_MAX - 650u);
-    expect_status(0, 0, 12);
+    expect_status(0, 0, 29);
     click(UINT32_MAX - 100u);
     click(200);
     r02_pages_poll(300, idle);
-    expect_status(3, 3, 12);
+    expect_status(3, 3, 29);
     puts("PASS release-based double-click gap, boundary debounce, consumed release, and tick wrap");
     puts("PASS boot hold, double-click recall, single-click return, transfer CRC, startup text and note restore");
+    puts("PASS static QR bytes and CRC, offline and online cycles, and one-shot long press");
     return 0;
 }

@@ -8,6 +8,8 @@
 #define R02_IMAGE_SIZE 5000u
 #define R02_NOTE_PAGE 2u
 #define R02_STARTUP_PAGE 3u
+#define R02_STATIC_PAGE 4u
+#define R02_TOTAL_PAGES 5u
 #define R02_STARTUP_TEXT_MAX 120u
 /* 5,000 bitmap bytes, one length byte, UTF-8 text, and zero padding. */
 #define R02_STARTUP_RECORD_SIZE (R02_IMAGE_SIZE + 128u)
@@ -16,6 +18,11 @@ uint32_t r02_crc32(const uint8_t *bytes, size_t length);
 void r02_pages_init(void);
 void r02_pages_message(uint8_t type, const uint8_t *payload, uint8_t length);
 void r02_pages_key(bool down, uint32_t tick);
+void r02_pages_set_online(bool online);
+void r02_pages_set_reader(bool enabled);
+bool r02_pages_take_long_press(void);
+void r02_pages_resume(void);
+void r02_static_decode(uint8_t *bitmap);
 void r02_pages_poll(uint32_t tick, void (*idle)(void));
 bool r02_panel_refresh(const uint8_t *bitmap, void (*idle)(void));
 bool r02_memo_load(uint8_t *bitmap);
