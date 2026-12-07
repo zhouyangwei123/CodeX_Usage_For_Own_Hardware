@@ -72,6 +72,7 @@ namespace CodexToolsHost.UI
         private string _paperMessage;
 
         internal event Action PaperStartupOrReceiptRequested;
+        internal event Action PaperNoteEditRequested;
 
         public QuotaHudForm(AppConfig config, ICodexStatusSource source,
             IDeepSeekSource apiSource, Action refreshAction, BridgeService bridge)
@@ -158,6 +159,7 @@ namespace CodexToolsHost.UI
             _openCodeGoSource.Changed += OnOpenCodeGoSourceChanged;
             _bridge.PcMetricsChanged += OnPcMetricsChanged;
             if (_antigravity != null) _antigravity.Changed += OnAntigravityQuotaChanged;
+            if (_paper != null) _paper.NoteChanged += OnPaperNoteChanged;
             InitializeActivity();
         }
 
@@ -272,6 +274,7 @@ namespace CodexToolsHost.UI
             _openCodeGoSource.Changed -= OnOpenCodeGoSourceChanged;
             _bridge.PcMetricsChanged -= OnPcMetricsChanged;
             if (_antigravity != null) _antigravity.Changed -= OnAntigravityQuotaChanged;
+            if (_paper != null) _paper.NoteChanged -= OnPaperNoteChanged;
             _activityTimer.Stop();
             if (_usage != null) _usage.Changed -= OnUsageChanged;
             SavePosition();
@@ -416,10 +419,12 @@ namespace CodexToolsHost.UI
             if (message.Msg == WM_NCLBUTTONDBLCLK)
             {
                 /* HTCAPTION 用于拖动，但不能把双击转成系统最大化/全屏动作。 */
-                var openReceipt = PaperStartupOrReceiptRequested;
-                if (!_shutdown && IsPaper && openReceipt != null &&
+                if (!_shutdown && IsPaper &&
                     PaperHudRenderer.PanelBounds(ClientSize).Contains(PointToClient(ScreenPoint(message.LParam))))
-                    openReceipt();
+                {
+                    Action openEditor = IsShowingPaperNote() ? PaperNoteEditRequested : PaperStartupOrReceiptRequested;
+                    if (openEditor != null) openEditor();
+                }
                 message.Result = IntPtr.Zero;
                 return;
             }
@@ -759,6 +764,23 @@ namespace CodexToolsHost.UI
             if (IsHandleCreated) RunOnUiThread(delegate { if (ShowsGemini) RequestRender(); });
         }
 
+        private void OnPaperNoteChanged()
+        {
+            RunOnUiThread(delegate
+            {
+                if (IsPaper && UpdatePaperFrame()) RequestRender();
+            });
+        }
+
+        private bool IsShowingPaperNote()
+        {
+            if (!_config.PaperHudFollowBoard) return true;
+            if (_paper == null || !_paper.IsReady) return false;
+            PaperStatus status = _paper.Status;
+            return status != null && status.Rendered < PaperSlots.Count &&
+                PaperSlots.Resolve(_config, status.Rendered) == PaperSlotContent.Note;
+        }
+
         private bool UpdatePaperFrame()
         {
             PaperFrame frame;
@@ -774,7 +796,7 @@ namespace CodexToolsHost.UI
             {
                 var note = _paper.Note;
                 frame = note == null ? null : note.Frame;
-                message = note == null ? "还没有桌面便签\n双击查看统计" : null;
+                message = note == null ? "还没有桌面便签\n双击编辑便签" : null;
             }
             if (_paperFrame == frame && _paperMessage == message) return false;
             _paperFrame = frame;

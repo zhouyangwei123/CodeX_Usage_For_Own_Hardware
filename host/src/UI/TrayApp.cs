@@ -185,6 +185,7 @@ namespace CodexToolsHost.UI
                 delegate { _bridge.RefreshQuota(); }, _bridge, _usage, _paper, _antigravity);
             _quotaHud.ChartExpansionChanged += delegate { UpdateHudMenuChecks(); SyncSettingsHud(); };
             _quotaHud.PaperStartupOrReceiptRequested += OpenPaperStartupOrReceiptEditor;
+            _quotaHud.PaperNoteEditRequested += OpenPaperNoteEditor;
             if (_config.QuotaHudVisible) _quotaHud.ShowPassive();
             if (_antigravity != null) _antigravity.Start();
             _usage.Start();
@@ -278,6 +279,13 @@ namespace CodexToolsHost.UI
             OpenSettings();
             _settingsForm.Activate();
             _settingsForm.ShowPaperStartupOrReceiptEditor();
+        }
+
+        private void OpenPaperNoteEditor()
+        {
+            OpenSettings();
+            _settingsForm.Activate();
+            _settingsForm.ShowPaperNoteEditor();
         }
 
         private void ToggleQuotaHud()

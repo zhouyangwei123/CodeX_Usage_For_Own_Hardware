@@ -63,7 +63,7 @@ namespace CodexToolsHost.Paper
         {
             codex = codex ?? QuotaSnapshot.EmptyStale();
             var page = new Canvas();
-            page.Text("AI 额度", StudioLeft, 2);
+            page.Text("AI 额度", StudioLeft, 2, bold: true);
             RightMediumText(page, Time(now, "MM/dd"), StudioRight, 4);
             StudioRule(page, 21);
             StudioRule(page, 22);
@@ -196,8 +196,8 @@ namespace CodexToolsHost.Paper
         private static byte[] DailyHeatmap(Dictionary<DateTime, decimal> daily, DateTime today, bool available)
         {
             var page = new Canvas();
-            page.Text("编码热力", StudioLeft, 2);
-            page.RightText("近10周", StudioRight, 2);
+            page.Text("编码热力", StudioLeft, 2, bold: true);
+            page.RightText("近10周", StudioRight, 2, bold: true);
             StudioRule(page, 21);
             StudioRule(page, 22);
 
@@ -207,7 +207,7 @@ namespace CodexToolsHost.Paper
             decimal[] values = Enumerable.Range(0, 70).Select(i => TokensOn(daily, start.AddDays(i))).ToArray();
             var scale = new HeatScale(values);
             string[] weekdays = { "一", "三", "五", "日" };
-            for (int i = 0; i < weekdays.Length; i++) page.Text(weekdays[i], StudioLeft, 27 + i * 32);
+            for (int i = 0; i < weekdays.Length; i++) page.Text(weekdays[i], StudioLeft, 27 + i * 32, bold: true);
             for (int i = 0; i < values.Length; i++)
             {
                 int x = 28 + i / 7 * 16, y = 28 + i % 7 * 16;
@@ -221,18 +221,18 @@ namespace CodexToolsHost.Paper
                 else HeatCell(page, x, y, 14, 14, level);
             }
 
-            page.Text("少", 45, 144);
+            page.Text("少", 45, 144, bold: true);
             for (int level = 0; level <= 4; level++) HeatCell(page, 65 + level * 14, 147, 9, 9, level);
-            page.Text("多", 135, 144);
+            page.Text("多", 135, 144, bold: true);
             StudioRule(page, 164);
             int streak = 0;
             DateTime day = today;
             while (TokensOn(daily, day) > 0) { streak++; day = day.AddDays(-1); }
             decimal week = Enumerable.Range(0, 7).Sum(i => TokensOn(daily, today.AddDays(-i)));
-            page.Text("连签", StudioLeft, 174);
+            page.Text("连签", StudioLeft, 174, bold: true);
             string count = available ? streak.ToString(Invariant) : "--";
             PaperPixelFont.Draw(count, 42, 178, 1, page.Dot);
-            page.Text("天", 44 + PaperPixelFont.Measure(count, 1), 174);
+            page.Text("天", 44 + PaperPixelFont.Measure(count, 1), 174, bold: true);
             RightMetrics(page, "周", available ? Compact(week) : "--", "今",
                 available ? Compact(TokensOn(daily, today)) : "--", 174);
             return page.Bytes;
@@ -241,7 +241,7 @@ namespace CodexToolsHost.Paper
         private static byte[] HourlyHeatmap(Dictionary<DateTime, decimal> daily, decimal[] hourly, DateTime today, bool available)
         {
             var page = new Canvas();
-            page.Text("今日活跃", StudioLeft, 2);
+            page.Text("今日活跃", StudioLeft, 2, bold: true);
             RightPixelText(page, today.ToString("MM/dd", Invariant), StudioRight, 6);
             StudioRule(page, 21);
             StudioRule(page, 22);
@@ -267,11 +267,11 @@ namespace CodexToolsHost.Paper
             }
             StudioRule(page, baseline);
             StudioRule(page, 164);
-            page.Text("峰值", StudioLeft, 174);
+            page.Text("峰值", StudioLeft, 174, bold: true);
             decimal peak = hourly.Max();
             string hour = peak > 0 ? Array.IndexOf(hourly, peak).ToString("00", Invariant) : "--";
             PaperPixelFont.Draw(hour, 42, 178, 1, page.Dot);
-            page.Text("时", 44 + PaperPixelFont.Measure(hour, 1), 174);
+            page.Text("时", 44 + PaperPixelFont.Measure(hour, 1), 174, bold: true);
             string total = (available ? Compact(TokensOn(daily, today)) : "--") + " TOKENS";
             RightPixelText(page, total, StudioRight, 178);
             return page.Bytes;
@@ -365,10 +365,10 @@ namespace CodexToolsHost.Paper
         private static void RightMetrics(Canvas page, string leftLabel, string leftValue, string rightLabel, string rightValue, int y)
         {
             int x = StudioRight - PaperPixelFont.Measure(rightValue, 1) - 18;
-            page.Text(rightLabel, x, y);
+            page.Text(rightLabel, x, y, bold: true);
             PaperPixelFont.Draw(rightValue, x + 18, y + 4, 1, page.Dot);
             x -= PaperPixelFont.Measure(leftValue, 1) + 24;
-            page.Text(leftLabel, x, y);
+            page.Text(leftLabel, x, y, bold: true);
             PaperPixelFont.Draw(leftValue, x + 18, y + 4, 1, page.Dot);
         }
 

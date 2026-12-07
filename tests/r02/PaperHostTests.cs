@@ -24,7 +24,7 @@ internal static class PaperHostTests
 {
     internal static readonly DateTimeOffset SampleTime =
         new DateTimeOffset(2026, 11, 28, 13, 24, 0, TimeSpan.FromHours(8));
-    internal const string SampleNote = "先测 USB 恢复\n核对设备与版本\n检查断电重连\n记录测试结果\n发给硬件小组";
+    internal const string SampleNote = "先测 USB 恢复\n核对设备与版本\n检查断电重连\n记录测试结果\n发给硬件小组\n确认六行排版无遮挡";
 
     internal static byte[][] ExamplePages()
     {
@@ -72,10 +72,20 @@ internal static class PaperHostTests
         Console.WriteLine("PASS " + name);
     }
 
-    private static bool RejectsNote(string note)
+    private static bool RejectsNote(string note, bool autoNumber = false)
     {
-        try { PaperRender.Note(note, SampleTime); return false; }
-        catch (ArgumentException) { return true; }
+        try
+        {
+            typeof(PaperRender).GetMethod("Note", BindingFlags.Static | BindingFlags.NonPublic, null,
+                new[] { typeof(string), typeof(DateTimeOffset), typeof(bool), typeof(bool) }, null)
+                .Invoke(null, new object[] { note, SampleTime, true, autoNumber });
+            return false;
+        }
+        catch (TargetInvocationException error)
+        {
+            if (error.InnerException is ArgumentException) return true;
+            throw;
+        }
     }
 
     public static int Main(string[] args)
@@ -111,9 +121,26 @@ internal static class PaperHostTests
         Check(buckets.Length == 20 && buckets[0] == 23 && buckets[1] == 6 &&
             buckets[19] == 11 && buckets.Sum() == 40 && end == SampleTime &&
             PaperRender.UpdateSeconds == 180, "twenty closed three-minute buckets and boundary samples");
-        Check(PaperRender.Note(new string('便', 55), SampleTime).Length == 5000 &&
-            RejectsNote(new string('便', 56)) && RejectsNote("a\nb\nc\nd\ne\nf") &&
+        Check(PaperRender.Note(new string('便', 66), SampleTime).Length == 5000 &&
+            RejectsNote(new string('便', 67)) && RejectsNote("a\nb\nc\nd\ne\nf\ng") &&
             RejectsNote("\uD83D\uDE00"), "16 px text wrapping and oversized or missing glyph detection");
+        var renderNote = typeof(PaperRender).GetMethod("Note", BindingFlags.Static | BindingFlags.NonPublic, null,
+            new[] { typeof(string), typeof(DateTimeOffset), typeof(bool), typeof(bool) }, null);
+        byte[] numbered60 = (byte[])renderNote.Invoke(null, new object[] { new string('便', 60), SampleTime, false, true });
+        byte[] numberedWrapped = (byte[])renderNote.Invoke(null, new object[] { "第一件超过十个字的事项测试\n\n第二项", SampleTime, false, true });
+        byte[] numberedPreview = (byte[])renderNote.Invoke(null, new object[] { SampleNote, SampleTime, true, true });
+        Check(numbered60.Length == 5000 && RejectsNote(new string('便', 61), true) && RejectsNote("1\n2\n3\n4\n5\n6\n7", true) &&
+            numberedPreview.Length == 5000,
+            "auto-numbered note supports 6 lines of 10 full-width glyphs and rejects overflow");
+        using (Bitmap wrappedPreview = PaperRender.Preview(numberedWrapped))
+        {
+            Check(BlackPixels(wrappedPreview, 8, 39, 10, 13) > 0 &&
+                BlackPixels(wrappedPreview, 8, 66, 10, 13) == 0 &&
+                BlackPixels(wrappedPreview, 8, 93, 10, 13) == 0 &&
+                BlackPixels(wrappedPreview, 8, 120, 10, 13) > 0,
+                "auto-numbering marks only first lines of non-empty paragraphs and leaves blank lines unnumbered");
+        }
+        SaveStudioPreview(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")), "note-numbered", numberedPreview);
         Check(PaperRender.Note("便签", SampleTime).SequenceEqual(PaperRender.Note("便签", SampleTime.AddSeconds(20))) &&
             !PaperRender.Note("便签", SampleTime).SequenceEqual(PaperRender.Note("便签", SampleTime.AddMinutes(1))),
             "note header records sync minute");
@@ -167,6 +194,7 @@ internal static class PaperHostTests
         {
             CheckStatisticsStartup(info, Path.Combine(args[0], "startup-fixture"), false);
             CheckStatisticsStartup(info, Path.Combine(args[0], "startup-fixture"), true);
+            CheckOfflineNotePersistence(info, args[0]);
             CheckConfiguredSlots(info, args[0]);
             CheckEndOfDayTriggers(info, args[0]);
             CheckQrAndReceiptSlots(info, args[0]);
@@ -614,7 +642,8 @@ internal static class PaperHostTests
             config.PaperHudFollowBoard && config.QuotaHudStyle == "glass" && !config.PaperShowQuotaReset &&
             config.PaperSlot0 == "quota_dual" && config.PaperSlot1 == "heatmap_70d" && config.PaperSlot2 == "note" &&
             config.PaperEodEnabled && config.PaperEodStyle == "receipt" && config.PaperEodOnLockOrShutdown &&
-            config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff && config.PaperQrPhone == "",
+            config.PaperEodSignoff == EndOfDaySummary.DefaultSignoff && config.PaperQrPhone == "" &&
+            config.PaperNoteAutoNumber,
             "v13 migrates to v14 with preserved settings and the statistics and QR defaults");
         config.PaperSlot0 = "note";
         config.PaperSlot1 = "wechat_qr";
@@ -623,12 +652,14 @@ internal static class PaperHostTests
         config.PaperEodStyle = "daily";
         config.PaperEodSignoff = "继续向前";
         config.PaperQrPhone = "+86 (138) 0000-0000";
+        config.PaperNoteAutoNumber = false;
         config.Save();
         config = AppConfig.LoadR02(profile);
         Check(!config.NeedsSave && config.PaperSlot0 == "note" && config.PaperSlot1 == "wechat_qr" &&
             config.PaperSlot2 == "eod_receipt" && !config.PaperEodEnabled && !config.PaperEodOnLockOrShutdown &&
             config.PaperEodStyle == "daily" && config.PaperEodSignoff == "继续向前" &&
-            config.PaperQrPhone == "+86 (138) 0000-0000", "v14 persists statistics, slot assignments and the QR phone");
+            config.PaperQrPhone == "+86 (138) 0000-0000" && !config.PaperNoteAutoNumber,
+            "v14 persists statistics, slot assignments, note numbering and the QR phone");
         foreach (string old in new[] { "", "今日收工 · 明日继续" })
         {
             File.WriteAllText(config.ConfigPath, "{\"configVersion\":14,\"paperEodTriggerTime\":\"18:30\"," +
@@ -845,6 +876,42 @@ internal static class PaperHostTests
                         "completed Antigravity activity is sent to R0.2 as the idle STATUS byte");
                 }
             }
+        }
+    }
+
+    private static void CheckOfflineNotePersistence(byte[] info, string output)
+    {
+        string profile = Path.Combine(output, "offline-note-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(profile);
+        var config = AppConfig.LoadR02(profile);
+        config.PaperEodEnabled = false;
+        var codex = new DelayedQuotaSource();
+        codex.Publish(new QuotaSnapshot(80, 70, null, null, DateTimeOffset.Now, false, 300, 10080, ""));
+        codex.FinishRefresh();
+        int notifications = 0;
+        using (var link = new SimulatedPaperLink())
+        using (var usage = new LocalUsageService(profile))
+        using (var bridge = MockPaperBridge(config, link, codex))
+        using (var sync = new PaperSync(bridge, usage, profile, config, null))
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var noteChanged = typeof(PaperSync).GetEvent("NoteChanged", flags);
+            Action onChanged = () => Interlocked.Increment(ref notifications);
+            noteChanged.GetAddMethod(true).Invoke(sync, new object[] { onChanged });
+            var renderOffline = typeof(PaperRender).GetMethod("Note", BindingFlags.Static | BindingFlags.NonPublic, null,
+                new[] { typeof(string), typeof(DateTimeOffset), typeof(bool), typeof(bool) }, null);
+            byte[] expectedPixels = (byte[])renderOffline.Invoke(null, new object[] { "离线脱机便签", DateTimeOffset.Now, false, true });
+            Check(sync.SyncNoteAsync("离线脱机便签").GetAwaiter().GetResult() &&
+                Volatile.Read(ref notifications) == 1 &&
+                sync.Render(2, null, DateTimeOffset.Now).SequenceEqual(expectedPixels) &&
+                File.Exists(Path.Combine(profile, "paper-note.bin")),
+                "note saves standalone to desktop cache when R0.2 is disconnected");
+
+            uint noteCrc = PaperClient.Crc32(expectedPixels);
+            bridge.Start();
+            link.EmitInfo(info);
+            Check(SpinWait.SpinUntil(() => link.HasPage(2, noteCrc), 1800),
+                "previously saved offline note syncs automatically when R0.2 connects");
         }
     }
 

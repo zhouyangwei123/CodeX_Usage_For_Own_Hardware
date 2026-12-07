@@ -12,6 +12,22 @@ using CodexToolsHost.Usage;
 
 namespace CodexToolsHost.Paper
 {
+    internal sealed class PaperNoteSaveResult
+    {
+        internal readonly bool SavedLocally;
+        internal readonly bool SyncedToDevice;
+        internal readonly bool HardwareAttempted;
+        internal readonly string SyncError;
+
+        internal PaperNoteSaveResult(bool savedLocally, bool syncedToDevice, bool hardwareAttempted, string syncError)
+        {
+            SavedLocally = savedLocally;
+            SyncedToDevice = syncedToDevice;
+            HardwareAttempted = hardwareAttempted;
+            SyncError = syncError;
+        }
+    }
+
     public sealed partial class PaperSync : IDisposable
     {
         private const int RefreshPeriodMs = PaperRender.UpdateSeconds * 1000;
@@ -41,6 +57,8 @@ namespace CodexToolsHost.Paper
         private PaperNoteCache _note;
         private PaperStartupState _startupSnapshot;
         private PaperFrame _startupFrame;
+
+        internal event Action NoteChanged;
 
         public PaperSync(BridgeService bridge, LocalUsageService usage, string profileDirectory = null)
             : this(bridge, usage, profileDirectory, null, null)
@@ -162,7 +180,7 @@ namespace CodexToolsHost.Paper
         {
             return PaperSlots.Render(content, quota, AntigravityQuota, Usage, note, now,
                 _config == null || _config.PaperShowQuotaReset, _config == null ? null : _config.PaperEodSignoff,
-                _config == null ? null : _config.PaperQrPhone);
+                _config == null ? null : _config.PaperQrPhone, _config != null && _config.PaperNoteAutoNumber);
         }
 
         public async Task RefreshAsync()
@@ -397,22 +415,60 @@ namespace CodexToolsHost.Paper
 
         public Task<bool> SyncNoteAsync(string text)
         {
+            return SaveNoteInternalAsync(text);
+        }
+
+        private async Task<bool> SaveNoteInternalAsync(string text)
+        {
+            PaperNoteSaveResult result = await SaveNoteAsync(text).ConfigureAwait(false);
+            return result.SavedLocally;
+        }
+
+        internal Task<PaperNoteSaveResult> SaveNoteAsync(string text)
+        {
             var identity = CurrentIdentity();
+            bool autoNumber = _config != null && _config.PaperNoteAutoNumber;
             return Task.Run(delegate
             {
-                var note = new PaperNoteCache(text ?? "", new PaperFrame(PaperRender.Note(text, DateTimeOffset.Now, false)));
+                var note = new PaperNoteCache(text ?? "",
+                    new PaperFrame(PaperRender.Note(text, DateTimeOffset.Now, false, autoNumber)));
+                bool savedLocally = false;
+                bool hardwareAttempted = false;
+                bool syncedToDevice = false;
+                string syncError = null;
                 lock (_slotWrite)
                 {
                     if (_disposed) throw new ObjectDisposedException("PaperSync");
-                    foreach (byte slot in SlotNumbers)
-                        if (PaperSlots.Resolve(_config, slot) == PaperSlotContent.Note)
-                            SendSlotFrame(identity, slot, note.Frame, slot == 2);
                     lock (_gate) _note = note;
-                    if (_notePath == null) return false;
-                    try { note.Save(_notePath); return true; }
-                    catch (IOException) { return false; }
-                    catch (UnauthorizedAccessException) { return false; }
+                    if (_notePath != null)
+                    {
+                        try { note.Save(_notePath); savedLocally = true; }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    var handler = NoteChanged;
+                    if (handler != null)
+                    {
+                        try { handler(); }
+                        catch (Exception) { }
+                    }
+                    byte[] noteSlots = SlotNumbers.Where(slot => PaperSlots.Resolve(_config, slot) == PaperSlotContent.Note).ToArray();
+                    if (identity != null && noteSlots.Length > 0)
+                    {
+                        hardwareAttempted = true;
+                        try
+                        {
+                            foreach (byte slot in noteSlots)
+                                SendSlotFrame(identity, slot, note.Frame, slot == 2);
+                            syncedToDevice = true;
+                        }
+                        catch (IOException ex)
+                        {
+                            syncError = ex.Message;
+                        }
+                    }
                 }
+                return new PaperNoteSaveResult(savedLocally, syncedToDevice, hardwareAttempted, syncError);
             });
         }
 

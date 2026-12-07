@@ -282,6 +282,13 @@ namespace CodexToolsHost.UI
             _paperPanel.FocusStartupOrReceiptEditor();
         }
 
+        internal void ShowPaperNoteEditor()
+        {
+            if (_paperPanel == null) return;
+            ShowPaperPage();
+            _paperPanel.FocusNoteEditor();
+        }
+
         private Panel BuildNavigation()
         {
             bool paper = _bridge.UsesPaper;

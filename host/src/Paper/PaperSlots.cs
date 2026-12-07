@@ -41,7 +41,8 @@ namespace CodexToolsHost.Paper
         }
 
         internal static byte[] Render(PaperSlotContent content, QuotaSnapshot codex, AntigravityQuota antigravity,
-            UsageReport usage, string note, DateTimeOffset now, bool showReset, string signoff, string qrPhone)
+            UsageReport usage, string note, DateTimeOffset now, bool showReset, string signoff, string qrPhone,
+            bool noteAutoNumber = false)
         {
             switch (content)
             {
@@ -51,7 +52,7 @@ namespace CodexToolsHost.Paper
                 case PaperSlotContent.WeChatQr: return PaperRender.WeChatQr(qrPhone, now);
                 case PaperSlotContent.EndOfDayReceipt:
                     return PaperRender.EndOfDayStartup(PaperRender.SummarizeDay(usage, codex, antigravity, now, signoff), "receipt");
-                case PaperSlotContent.Note: return PaperRender.Note(note, now, false);
+                case PaperSlotContent.Note: return PaperRender.Note(note, now, false, noteAutoNumber);
                 default: throw new ArgumentOutOfRangeException("content");
             }
         }

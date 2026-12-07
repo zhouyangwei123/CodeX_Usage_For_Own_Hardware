@@ -99,6 +99,7 @@ namespace CodexToolsHost.Model
             PaperEodOnLockOrShutdown = true;
             PaperEodSignoff = EndOfDaySummary.DefaultSignoff;
             PaperQrPhone = "";
+            PaperNoteAutoNumber = true;
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
             UpdateChecksEnabled = true;
@@ -170,6 +171,7 @@ namespace CodexToolsHost.Model
         public bool PaperEodOnLockOrShutdown { get; set; }
         public string PaperEodSignoff { get; set; }
         public string PaperQrPhone { get; set; }
+        public bool PaperNoteAutoNumber { get; set; }
         public bool QuotaHudChartExpanded { get; set; }
         public string UsageDisplayScope { get; set; }
         public bool UpdateChecksEnabled { get; set; }
@@ -337,6 +339,7 @@ namespace CodexToolsHost.Model
                 values["paperEodOnLockOrShutdown"] = PaperEodOnLockOrShutdown;
                 values["paperEodSignoff"] = PaperRender.NormalizeEndOfDaySignoff(PaperEodSignoff);
                 values["paperQrPhone"] = FilterPaperQrPhone(PaperQrPhone).Trim();
+                values["paperNoteAutoNumber"] = PaperNoteAutoNumber;
             }
             values["quotaHudChartExpanded"] = QuotaHudChartExpanded;
             values["usageDisplayScope"] = NormalizeUsageScope(UsageDisplayScope);
@@ -501,6 +504,7 @@ namespace CodexToolsHost.Model
                 PaperEodOnLockOrShutdown = ReadBool(values, "paperEodOnLockOrShutdown") ?? true;
                 PaperEodSignoff = ReadString(values, "paperEodSignoff");
                 PaperQrPhone = ReadString(values, "paperQrPhone");
+                PaperNoteAutoNumber = ReadBool(values, "paperNoteAutoNumber") ?? true;
                 NormalizePaperStudioSettings();
             }
             QuotaHudChartExpanded = ReadBool(values, "quotaHudChartExpanded") ?? true;

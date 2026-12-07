@@ -116,7 +116,7 @@ namespace CodexToolsHost.Paper
 
         private static void DrawDaily(Canvas page, EndOfDaySummary summary)
         {
-            page.Text("今日统计", 12, 11);
+            page.Text("今日统计", 12, 11, bold: true);
             PaperPixelFont.DrawMedium(Time(summary.Date, "MM/dd"), 90, 13, page.Dot);
             PaperPixelIcons.CrescentAndStars(168, 9, page.Dot);
             StudioRule(page, 36);
@@ -153,7 +153,7 @@ namespace CodexToolsHost.Paper
 
         private static void DrawDailyMetric(Canvas page, string label, string value, int x, int y)
         {
-            page.Text(label, x, y);
+            page.Text(label, x, y, bold: true);
             PaperPixelFont.DrawMedium(value, x + TextWidth(label) + 2, y + 2, page.Dot);
         }
 
@@ -180,7 +180,7 @@ namespace CodexToolsHost.Paper
             if (UseMediumSignoff(text))
                 CenterMediumText(text, 100, y, white ? (Action<int, int>)page.WhiteDot : page.Dot);
             else
-                page.Text(text, 100 - TextWidth(text) / 2, y - 2, white: white);
+                page.Text(text, 100 - TextWidth(text) / 2, y - 2, white: white, bold: !white);
         }
     }
 }

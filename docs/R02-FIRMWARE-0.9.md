@@ -1,6 +1,6 @@
 # R0.2 固件 App 0.9
 
-目标板为 B-EPAPER-R02，主控为 STM32G474CCT6（LQFP-48）。App 分区为 `0x08002000–0x0800FFFF`，容量 57,344 字节。App 0.9 封装镜像为 **38,800 字节**，剩余 **18,544 字节**。启动程序仍使用 Boot 1.0 的 R0.2 镜像布局。发布目录为 `artifacts/r02-firmware/0.9/`。
+目标板为 B-EPAPER-R02，主控为 STM32G474CCT6（LQFP-48）。App 分区为 `0x08002000–0x0800FFFF`，容量 57,344 字节。App 0.9 封装镜像为 **38,864 字节**，剩余 **18,480 字节**。启动程序仍使用 Boot 1.0 的 R0.2 镜像布局。发布目录为 `artifacts/r02-firmware/0.9/`。
 
 ## 接线和时序
 
@@ -37,10 +37,8 @@ python tools/build-r02.py --arm-bin $arm --version-minor 9
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `Application-R02.bin` | 38,800 | `7e7f8b0356c88902ac77a9983e9942dc144e070d984ecb5fc6036bd21b7e6bf0` |
+| `Application-R02.bin` | 38,864 | `f19b86e8a7f08f71bee30ecd414bcc6ef0b54b97334f19192677d7c54b6bcc1e` |
 | `Bootloader-R02.bin` | 1,928 | `910301d3dec3b80458f4856678efa5a7dd42dc9848ffd993d049779bfb9859da` |
-| `FirstInstall-R02.hex` | 112,036 | `68c6131d7af58b9ff72ca43d8ff6b615cdef568a6a4c6cb78cb5089abd40c408` |
+| `FirstInstall-R02.hex` | 112,212 | `709e86a6485f636fe6546498f3b463920c113583dc96db9dbc15d32937e69a0a` |
 
-ARM GCC 12.3.1、上位机构建和完整离线测试均以零警告、零错误完成。离线测试覆盖页面及按键、Flash 日志、灯效、模拟 MSC/SCSI 读写与复位、热插拔、弹出、闲时刷新规则，以及上位机与模拟设备的升级和界面回归。预览位于 `artifacts/r02-tests/firmware-static-qr.png` 和 `artifacts/r02-tests/firmware-reader-screen.png`，均为 2 倍像素预览，旁有对应 5,000 字节原始帧。
-
-验证范围为编译、镜像检查和离线模拟。实板 USB 枚举、SPI/DMA 波形、TF 兼容性及墨水屏时序待硬件验收。
+ARM GCC 12.3.1、上位机构建和完整离线测试均以零警告、零错误完成。读卡器状态屏已加粗标题/数值文本与分隔线，并将卡类型标签放大为 2 倍反白徽章提升可读性。实机已通过 USB DFU 升级至 0.9 并验证 `COM7` 握手、Bank 2 启动页保留、静态 Page 4 位图可用标志及墨水屏实时刷新。预览位于 `artifacts/r02-tests/firmware-static-qr.png` 和 `artifacts/r02-tests/firmware-reader-screen.png`，均为 2 倍像素预览，旁有对应 5,000 字节原始帧。

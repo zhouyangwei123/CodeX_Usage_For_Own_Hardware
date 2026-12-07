@@ -26,6 +26,8 @@ namespace CodexToolsHost.UI
         private readonly Button _refresh = new Button { Text = "更新页面" };
         private readonly CheckBox _showQuotaReset = new CheckBox { Name = "paperShowQuotaReset", AutoSize = true,
             Text = "显示额度重置时刻", Margin = new Padding(0, 8, 0, 0) };
+        private readonly CheckBox _noteAutoNumber = new CheckBox { Name = "paperNoteAutoNumber", AutoSize = true,
+            Text = "自动行号编号 (1. 2. 3.)", Margin = new Padding(0, 4, 0, 4) };
         private readonly Button _send = new Button();
         private readonly Button _preset = new Button { Text = "恢复预设文字" };
         private readonly CheckBox _eodEnabled = new CheckBox { Name = "paperEodEnabled", Text = "每小时自动更新", AutoSize = true };
@@ -98,6 +100,15 @@ namespace CodexToolsHost.UI
             var savedNote = sync == null ? null : sync.Note;
             _note.Text = savedNote == null ? "" : savedNote.Text;
             _startup.Text = EditorText(PaperRender.DefaultStartupText);
+            _noteAutoNumber.Checked = config.PaperNoteAutoNumber;
+            _noteAutoNumber.CheckedChanged += delegate
+            {
+                if (_config.PaperNoteAutoNumber == _noteAutoNumber.Checked) return;
+                _config.PaperNoteAutoNumber = _noteAutoNumber.Checked;
+                UpdateEditorHint();
+                UpdatePreview(true);
+                SaveConfig();
+            };
             _qrPhone.Text = config.PaperQrPhone;
             _qrPhone.TextChanged += delegate { UpdateQrPhone(); };
             _qrSyncTimer.Tick += delegate
@@ -124,9 +135,9 @@ namespace CodexToolsHost.UI
                 if (EditingStartup) UpdatePreview(true);
             };
             _preset.Click += delegate { _startup.Text = EditorText(PaperRender.DefaultStartupText); };
-            _refresh.Click += async delegate { await RefreshPagesAsync(); };
-            _send.Click += async delegate { await SavePageAsync(); };
-            _settle.Click += async delegate { await SettleAsync(); };
+            _refresh.Click += delegate { RefreshPages(); };
+            _send.Click += delegate { SavePage(); };
+            _settle.Click += delegate { Settle(); };
             _timer.Tick += delegate
             {
                 if (!Visible) return;
@@ -166,10 +177,14 @@ namespace CodexToolsHost.UI
                 {
                     _page.SelectedIndex = slot;
                     _note.Focus();
+                    _note.SelectionStart = _note.TextLength;
+                    _note.SelectionLength = 0;
                     return;
                 }
             _page.SelectedIndex = UnassignedNotePreview;
             _note.Focus();
+            _note.SelectionStart = _note.TextLength;
+            _note.SelectionLength = 0;
         }
 
         private void BuildArrangement()
@@ -203,7 +218,8 @@ namespace CodexToolsHost.UI
             _textEditor.Margin = new Padding(0, 8, 0, 0);
             _textEditor.Controls.Add(_editorTitle);
             _textEditor.Controls.Add(_editorHint);
-            var input = new Panel { Dock = DockStyle.Fill, Height = 114 };
+            _textEditor.Controls.Add(_noteAutoNumber);
+            var input = new Panel { Dock = DockStyle.Fill, Height = 122 };
             input.Controls.Add(_note);
             input.Controls.Add(_startup);
             _textEditor.Controls.Add(input);
@@ -280,12 +296,12 @@ namespace CodexToolsHost.UI
             _showQuotaReset.Visible = PreviewingSlot && PaperSlots.Resolve(_config, (byte)_page.SelectedIndex) == PaperSlotContent.QuotaDual;
             _textEditor.Visible = EditingNote || EditingStartup;
             _qrEditor.Visible = EditingQr;
-            _note.Visible = EditingNote;
+            _note.Visible = _noteAutoNumber.Visible = EditingNote;
             _startup.Visible = _preset.Visible = EditingStartup;
             _eodEditor.Visible = EditingEndOfDay;
-            _send.Text = EditingStartup ? "同步启动页" : _page.SelectedIndex == UnassignedNotePreview ? "保存便签" : "同步便签";
+            _send.Text = EditingStartup ? "同步启动页" : NoteActionLabel();
             _editorTitle.Text = EditingStartup ? "自定义启动页" : "便签";
-            _editorHint.Text = EditingStartup ? "双击侧键调出，单击返回。" : "16 像素圆体 · 一页最多 5 行";
+            UpdateEditorHint();
             if (EditingStartup && _sync != null)
             {
                 _sync.QueryStartup();
@@ -293,6 +309,14 @@ namespace CodexToolsHost.UI
             }
             UpdatePreview(true, strictSignoff: EditingEndOfDay);
             UpdateStatus();
+        }
+
+        private void UpdateEditorHint()
+        {
+            if (EditingStartup) _editorHint.Text = "双击侧键调出，单击返回。";
+            else _editorHint.Text = _config.PaperNoteAutoNumber
+                ? "16 像素圆体 · 最多 6 行（每行 10 字，每段首行自动编号）"
+                : "16 像素圆体 · 一页最多 6 行（每行 11 字）";
         }
 
         private void ReadStartup()
@@ -305,67 +329,105 @@ namespace CodexToolsHost.UI
             finally { _loadingStartup = false; }
         }
 
-        private async Task RefreshPagesAsync()
+        private void RefreshPages()
         {
             if (_working || _sync == null || !_sync.IsReady) return;
-            await RunActionAsync("正在更新页面…", async delegate
+            RunActionAsync("正在更新页面…", async delegate
             {
-                await _sync.RefreshAsync();
+                await _sync.RefreshAsync().ConfigureAwait(false);
                 return _sync.IsReady ? "页面已更新。" : "设备已断开。";
             });
         }
 
-        private async Task SavePageAsync()
+        private void SavePage()
         {
             if (_working || _sync == null) return;
             bool startup = EditingStartup;
             bool localOnly = _page.SelectedIndex == UnassignedNotePreview;
-            if (!(startup ? _sync.IsStartupReady : localOnly || _sync.IsReady)) return;
-            await RunActionAsync(startup ? "正在同步启动页…" : "正在保存便签…", async delegate
+            if (startup && !_sync.IsStartupReady) return;
+            string startupText = _startup.Text;
+            string noteText = _note.Text;
+            RunActionAsync(startup ? "正在同步启动页…" : "正在保存便签…", async delegate
             {
                 if (startup)
                 {
-                    await _sync.SyncStartupAsync(_startup.Text);
-                    _startupDirty = false;
-                    _lastStartupRead = _sync.Startup;
+                    await _sync.SyncStartupAsync(startupText).ConfigureAwait(false);
                     return "启动页已保存到设备。";
                 }
-                bool cached = await _sync.SyncNoteAsync(_note.Text);
-                if (localOnly) return cached ? "便签已保存到桌面。" : "无法写入桌面缓存。";
-                return cached ? "便签已同步到设备并保存到桌面。" : "便签已同步到设备。写入桌面缓存失败。";
-            });
+                PaperNoteSaveResult result = await _sync.SaveNoteAsync(noteText).ConfigureAwait(false);
+                if (result.SyncedToDevice)
+                    return result.SavedLocally ? "便签已保存到桌面并同步到设备。" : "便签已同步到设备，但写入桌面缓存失败。";
+                if (result.HardwareAttempted)
+                    return result.SavedLocally ? "便签已保存到桌面；设备同步失败，重连后将自动同步。" : "便签保存与同步均失败，请重试。";
+                if (localOnly)
+                    return result.SavedLocally ? "便签已保存到桌面。" : "无法写入桌面缓存。";
+                return result.SavedLocally ? "便签已保存到桌面（未连接设备，连接 R0.2 后将自动同步）。" : "无法写入桌面缓存。";
+            }, startup ? (Action)delegate
+            {
+                _startupDirty = false;
+                _lastStartupRead = _sync.Startup;
+            } : null);
         }
 
-        private async Task SettleAsync()
+        private void Settle()
         {
             if (_working || _sync == null || !_sync.IsStartupReady || !UpdatePreview(true, strictSignoff: true)) return;
-            await RunActionAsync("正在同步统计启动页…", async delegate
+            string signoffText = _eodSignoff.Text;
+            RunActionAsync("正在同步统计启动页…", async delegate
             {
-                return await _sync.SyncEndOfDayAsync(_eodSignoff.Text) ? "统计启动页已同步。" : "今日暂无可同步的 Token 统计数据。";
+                return await _sync.SyncEndOfDayAsync(signoffText).ConfigureAwait(false)
+                    ? "统计启动页已同步。"
+                    : "今日暂无可同步的 Token 统计数据。";
             });
         }
 
-        private async Task RunActionAsync(string progress, Func<Task<string>> action)
+        private void RunActionAsync(string progress, Func<Task<string>> action, Action onSuccess = null)
         {
             _working = true;
             _result.Text = progress;
             UpdateStatus();
-            try
+            Action<string, Exception> finish = (result, error) =>
             {
-                string result = await action();
                 if (IsDisposed) return;
-                UpdatePreview(false);
-                _result.Text = result;
-            }
+                try
+                {
+                    if (error != null)
+                        _result.Text = error is ArgumentException || error is IOException ? error.Message : "同步失败，请重试。";
+                    else
+                    {
+                        if (onSuccess != null) onSuccess();
+                        UpdatePreview(false);
+                        _result.Text = result;
+                    }
+                }
+                finally
+                {
+                    _working = false;
+                    if (!IsDisposed) UpdateStatus();
+                }
+            };
+            Task<string> pending;
+            try { pending = action(); }
             catch (Exception ex)
             {
-                if (!IsDisposed) _result.Text = ex is ArgumentException || ex is IOException ? ex.Message : "同步失败，请重试。";
+                finish(null, ex);
+                return;
             }
-            finally
+            pending.ContinueWith(task =>
             {
-                _working = false;
-                if (!IsDisposed) UpdateStatus();
-            }
+                string result = task.Status == TaskStatus.RanToCompletion ? task.Result : null;
+                Exception error = task.IsFaulted ? task.Exception.GetBaseException() : null;
+                if (IsDisposed) return;
+                if (!InvokeRequired)
+                {
+                    finish(result, error);
+                    return;
+                }
+                if (!IsHandleCreated) return;
+                try { BeginInvoke(new Action(delegate { finish(result, error); })); }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+            }, TaskScheduler.Default);
         }
 
         private bool UpdatePreview(bool clearResult, bool strictSignoff = false)
@@ -385,12 +447,12 @@ namespace CodexToolsHost.UI
                 }
                 else if (EditingNote)
                 {
-                    var saved = _sync == null ? null : _sync.Note;
-                    pixels = saved != null && saved.Text == _note.Text ? saved.Frame.Pixels : PaperRender.Note(_note.Text, now, false);
+                    pixels = PaperRender.Note(_note.Text, now, false, _config.PaperNoteAutoNumber);
                 }
                 else if (_sync != null) pixels = _sync.Render((byte)_page.SelectedIndex, null, now);
                 else pixels = PaperSlots.Render(PaperSlots.Resolve(_config, (byte)_page.SelectedIndex),
-                    null, null, null, null, now, _config.PaperShowQuotaReset, _config.PaperEodSignoff, _config.PaperQrPhone);
+                    null, null, null, null, now, _config.PaperShowQuotaReset, _config.PaperEodSignoff,
+                    _config.PaperQrPhone, _config.PaperNoteAutoNumber);
 
                 if (_previewPixels == null || !_previewPixels.SequenceEqual(pixels))
                 {
@@ -405,12 +467,19 @@ namespace CodexToolsHost.UI
             catch (ArgumentException ex) { _result.Text = ex.Message; return false; }
         }
 
+        private string NoteActionLabel()
+        {
+            bool ready = _sync != null && _sync.IsReady;
+            return ready && _page.SelectedIndex != UnassignedNotePreview ? "保存并同步便签" : "保存便签";
+        }
+
         private void UpdateStatus()
         {
             bool ready = _sync != null && _sync.IsReady;
             bool startupReady = ready && _sync.IsStartupReady;
             _refresh.Enabled = ready && !_working;
-            _send.Enabled = !_working && (EditingStartup ? startupReady : ready || _sync != null && _page.SelectedIndex == UnassignedNotePreview);
+            if (!EditingStartup) _send.Text = NoteActionLabel();
+            _send.Enabled = !_working && (EditingStartup ? startupReady : _sync != null);
             _settle.Enabled = startupReady && !_working;
             _preset.Enabled = !_working;
             _arrangement.Enabled = !_working;

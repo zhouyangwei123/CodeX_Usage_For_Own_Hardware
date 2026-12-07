@@ -39,7 +39,7 @@ static uint8_t column(char c, unsigned x)
 static void text(uint8_t *bitmap, const char *str, unsigned y, unsigned scale, bool invert, bool bold)
 {
     unsigned width = (6u * strlen(str) - 1u) * scale + bold;
-    unsigned start = (200 - width) / 2;
+    unsigned start = width < 200u ? (200u - width) / 2u : 0u;
     for (unsigned i = 0; str[i]; ++i)
         for (unsigned x = 0; x < 5; ++x) {
             uint8_t data = column(str[i], x);
@@ -48,7 +48,9 @@ static void text(uint8_t *bitmap, const char *str, unsigned y, unsigned scale, b
                 for (unsigned dy = 0; dy < scale; ++dy)
                     for (unsigned dx = 0; dx < scale + bold; ++dx) {
                         unsigned px = start + (i * 6 + x) * scale + dx;
-                        uint8_t *pixel = bitmap + (y + row * scale + dy) * 25u + px / 8;
+                        unsigned py = y + row * scale + dy;
+                        if (px >= 200u || py >= 200u) continue;
+                        uint8_t *pixel = bitmap + py * 25u + px / 8;
                         uint8_t mask = 0x80u >> (px % 8);
                         if (invert) *pixel |= mask;
                         else *pixel &= (uint8_t)~mask;
@@ -87,27 +89,40 @@ static void quantity(char *line, const char *label, uint64_t bytes)
     *line = '\0';
 }
 
+static void fill_rect(uint8_t *bitmap, unsigned x, unsigned y, unsigned width, unsigned height, bool black)
+{
+    for (unsigned row = y; row < y + height && row < 200u; ++row)
+        for (unsigned col = x; col < x + width && col < 200u; ++col) {
+            uint8_t *pixel = bitmap + row * 25u + col / 8u;
+            uint8_t mask = 0x80u >> (col % 8u);
+            if (black) *pixel &= (uint8_t)~mask;
+            else *pixel |= mask;
+        }
+}
+
 void r02_reader_ui_render(const r02_reader_status *status, uint8_t *bitmap)
 {
     static const char *const states[] = {"READY", "NO CARD", "EJECTED", "CARD ERR"};
     memset(bitmap, 0xff, R02_IMAGE_SIZE);
     memset(bitmap, 0, 30u * 25u);
-    text(bitmap, "TF CARD READER", 8, 2, true, false);
-    text(bitmap, states[status->state], 45, 3, false, true);
+    text(bitmap, "TF CARD READER", 8, 2, true, true);
+    text(bitmap, states[status->state], 43, 3, false, true);
     char line[17];
     if (status->card.sectors) {
         quantity(line, "SIZE", status->card.sectors * R02_SECTOR_SIZE);
-        text(bitmap, line, 81, 2, false, false);
+        text(bitmap, line, 77, 2, false, true);
         const char *type = !status->card.block_addressed ? "SDSC" :
                            status->card.sectors > 0x04000000u ? "SDXC" : "SDHC";
-        text(bitmap, type, 103, 1, false, true);
+        fill_rect(bitmap, 70, 97, 60, 20, true);
+        text(bitmap, type, 100, 2, true, true);
     } else {
-        text(bitmap, "SIZE  --", 87, 2, false, false);
+        text(bitmap, "SIZE  --", 85, 2, false, true);
     }
     memset(bitmap + 122u * 25u + 2u, 0, 21u);
+    memset(bitmap + 123u * 25u + 2u, 0, 21u);
     quantity(line, "READ", status->read_bytes);
-    text(bitmap, line, 132, 2, false, false);
+    text(bitmap, line, 131, 2, false, true);
     quantity(line, "WRITE", status->written_bytes);
-    text(bitmap, line, 152, 2, false, false);
-    text(bitmap, "HOLD KEY 2S EXIT", 181, 2, false, false);
+    text(bitmap, line, 151, 2, false, true);
+    text(bitmap, "HOLD KEY 2S EXIT", 179, 2, false, true);
 }

@@ -294,11 +294,16 @@ internal static class PaperUiTest
         using (Bitmap expected = PaperRender.Preview(PaperRender.Heatmap(usage.Report, DateTimeOffset.Now, "24h")))
             CheckPreviewPixels((Bitmap)preview.Image, expected);
         var note = form.Controls.Find("paperNoteText", true).OfType<TextBox>().Single();
-        if (note.Visible || pages.Items.Count != 6)
+        var autoNumber = form.Controls.Find("paperNoteAutoNumber", true).OfType<CheckBox>().Single();
+        if (note.Visible || autoNumber.Visible || pages.Items.Count != 6)
             throw new Exception("The note draft must have its own preview when no slot is assigned to notes");
         slots[1].SelectedItem = "手动便签";
-        if (pages.SelectedIndex != 1 || !note.Visible || pages.Items.Count != 5)
-            throw new Exception("The note editor must move to the assigned slot");
+        if (pages.SelectedIndex != 1 || !note.Visible || !autoNumber.Visible || !autoNumber.Checked || pages.Items.Count != 5)
+            throw new Exception("The note editor must move to the assigned slot and default auto-numbering on");
+        autoNumber.Checked = false;
+        if (AppConfig.LoadR02(profile).PaperNoteAutoNumber)
+            throw new Exception("Toggling note auto-numbering did not persist");
+        autoNumber.Checked = true;
         slots[2].SelectedItem = "手动便签";
         slots[1].SelectedItem = "70 天热力图";
 
@@ -592,41 +597,80 @@ internal static class PaperUiTest
                 throw new Exception("The fixed note did not keep its original pixels offline");
             CheckGeminiFooterUpdates(hud, antigravity);
             CheckFooterUpdates(hud, bridge);
-            int editCount = 0;
+            int receiptCount = 0;
+            int noteCount = 0;
             var edit = typeof(QuotaHudForm).GetEvent("PaperStartupOrReceiptRequested", Instance);
-            if (edit == null) throw new Exception("Paper HUD double-click cannot request the settlement view");
+            var editNote = typeof(QuotaHudForm).GetEvent("PaperNoteEditRequested", Instance);
+            if (edit == null || editNote == null) throw new Exception("Paper HUD double-click cannot request editors");
             using (var settings = new SettingsForm(config, bridge, null, null, sync))
             {
                 settings.StartPosition = FormStartPosition.Manual;
                 settings.Location = new Point(-24000, -24000);
                 var openEditor = typeof(SettingsForm).GetMethod("ShowPaperStartupOrReceiptEditor", Instance);
-                if (openEditor == null) throw new Exception("Settings cannot open directly into the statistics view");
+                var openNoteEditor = typeof(SettingsForm).GetMethod("ShowPaperNoteEditor", Instance);
+                if (openEditor == null || openNoteEditor == null)
+                    throw new Exception("Settings cannot open directly into statistics or note view");
                 Action onEdit = delegate
                 {
-                    ++editCount;
+                    ++receiptCount;
                     settings.Show();
                     settings.Activate();
                     openEditor.Invoke(settings, null);
                 };
+                Action onEditNote = delegate
+                {
+                    ++noteCount;
+                    settings.Show();
+                    settings.Activate();
+                    openNoteEditor.Invoke(settings, null);
+                };
                 edit.GetAddMethod(true).Invoke(hud, new object[] { onEdit });
+                editNote.GetAddMethod(true).Invoke(hud, new object[] { onEditNote });
                 try
                 {
                     DoubleClickCaption(hud);
                     var tabs = (TabControl)typeof(SettingsForm).GetField("_tabs", Instance).GetValue(settings);
                     var page = settings.Controls.Find("paperPage", true).OfType<ComboBox>().Single();
+                    var noteBox = settings.Controls.Find("paperNoteText", true).OfType<TextBox>().Single();
+                    var paperPanel = typeof(SettingsForm).GetField("_paperPanel", Instance).GetValue(settings);
+                    var syncAction = (Button)paperPanel.GetType().GetProperty("SyncAction", Instance).GetValue(paperPanel, null);
                     var settle = settings.Controls.Find("paperEodSettle", true).OfType<Button>().Single();
                     var preview = settings.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
-                    if (editCount != 1 || tabs.SelectedTab.Text != "墨水屏" ||
-                        (string)page.SelectedItem != "启动页 · 统计页" || !settle.Visible ||
-                        preview.Image == null || preview.Image.Size != new Size(200, 200))
-                        throw new Exception("Double-click must select the statistics preview and show its controls");
+                    if (noteCount != 1 || receiptCount != 0 || tabs.SelectedTab.Text != "墨水屏" ||
+                        page.SelectedIndex != 2 || !noteBox.Visible || !syncAction.Enabled || syncAction.Text != "保存便签")
+                        throw new Exception("Double-clicking the desktop note must open the note editor directly and allow offline save");
+
+                    noteBox.Text = "离线也能保存";
+                    syncAction.PerformClick();
+                    Application.DoEvents();
+                    var noteProp = typeof(PaperSync).GetProperty("Note", Instance);
+                    var waitDeadline = Stopwatch.StartNew();
+                    object currentNote = null;
+                    string currentText = null;
+                    while (true)
+                    {
+                        currentNote = noteProp.GetValue(sync, null);
+                        currentText = currentNote == null ? null : (string)cacheType.GetField("Text", Instance).GetValue(currentNote);
+                        if (currentText == "离线也能保存" && syncAction.Enabled) break;
+                        if (waitDeadline.ElapsedMilliseconds > 2500)
+                            throw new Exception("Offline note save timed out without hardware");
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(20);
+                    }
+                    var currentFrame = cacheType.GetField("Frame", Instance).GetValue(currentNote);
+                    var currentPixels = (byte[])currentFrame.GetType().GetField("Pixels", Instance).GetValue(currentFrame);
+                    var updatedHudNote = typeof(QuotaHudForm).GetField("_paperFrame", Instance).GetValue(hud);
+                    if (updatedHudNote == null || !((byte[])updatedHudNote.GetType().GetField("Pixels", Instance).GetValue(updatedHudNote))
+                        .SequenceEqual(currentPixels))
+                        throw new Exception("Offline note save did not refresh the desktop paper HUD");
+                    save.Invoke(note, new object[] { path });
                     DoubleClickCaption(hud, hud.ClientSize.Width + 10);
-                    if (editCount != 1) throw new Exception("Double-clicking the quota strip opened statistics settings");
+                    if (noteCount != 1 || receiptCount != 0) throw new Exception("Double-clicking the quota strip opened an editor");
 
                     config.QuotaHudStyle = "pixel";
                     RenderNativeHud(hud, null, output, new Size(252, 152), true);
                     DoubleClickCaption(hud);
-                    if (editCount != 1) throw new Exception("Double-clicking the pixel HUD opened statistics settings");
+                    if (noteCount != 1 || receiptCount != 0) throw new Exception("Double-clicking the pixel HUD opened paper editors");
 
                     tabs.SelectedIndex = 0;
                     page.SelectedIndex = 0;
@@ -634,16 +678,18 @@ internal static class PaperUiTest
                     config.PaperHudFollowBoard = true;
                     RenderNativeHud(hud, null, output, new Size(204, 246), true);
                     DoubleClickCaption(hud);
-                    if (editCount != 2 || tabs.SelectedTab.Text != "墨水屏" ||
-                        (string)page.SelectedItem != "启动页 · 统计页" || !settle.Visible)
-                        throw new Exception("Double-click must open statistics even when following an offline board");
+                    if (receiptCount != 1 || noteCount != 1 || tabs.SelectedTab.Text != "墨水屏" ||
+                        (string)page.SelectedItem != "启动页 · 统计页" || !settle.Visible ||
+                        preview.Image == null || preview.Image.Size != new Size(200, 200))
+                        throw new Exception("Double-click must open statistics when following a non-note or offline board");
                 }
                 finally
                 {
                     edit.GetRemoveMethod(true).Invoke(hud, new object[] { onEdit });
+                    editNote.GetRemoveMethod(true).Invoke(hud, new object[] { onEditNote });
                 }
             }
-            Console.WriteLine("PASS native Paper HUD body double-click opens the statistics preview in both desktop modes");
+            Console.WriteLine("PASS double-clicking the Paper HUD note opens the note editor directly and saves offline without hardware");
             config.PaperHudFollowBoard = false;
             CheckGeminiDesktopModes(hud, config, antigravity, output);
             if (geminiReads != 1)

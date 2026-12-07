@@ -20,7 +20,7 @@ namespace CodexToolsHost.Paper
         public const int UpdateSeconds = 180;
         public const int StartupTextMaxBytes = 120;
         public const string DefaultStartupText = "Let us go then, you and I,\nWhen the evening is spread out against the sky";
-        private const int Left = 12, Right = 188, NoteLines = 5;
+        private const int Left = 12, Right = 188, NoteLines = 6;
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         private static readonly Lazy<Dictionary<char, Glyph>> Round16 =
             new Lazy<Dictionary<char, Glyph>>(LoadGlyphs);
@@ -87,35 +87,52 @@ namespace CodexToolsHost.Paper
 
         public static byte[] Note(string text, DateTimeOffset syncedAt)
         {
-            return Note(text, syncedAt, true);
+            return Note(text, syncedAt, true, false);
         }
 
-        internal static byte[] Note(string text, DateTimeOffset syncedAt, bool showSyncTime)
+        internal static byte[] Note(string text, DateTimeOffset syncedAt, bool showSyncTime, bool autoNumber = false)
         {
-            var lines = new List<string>();
+            int left = autoNumber ? 8 : Left;
+            int right = autoNumber ? 192 : Right;
+            int bodyLeft = autoNumber ? 22 : Left;
+            int maxWidth = right - bodyLeft;
+            var lines = new List<KeyValuePair<string, int>>();
+            int nextNumber = 1;
             foreach (string paragraph in (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
             {
+                bool hasNumber = autoNumber && paragraph.Trim().Length > 0;
+                int lineNumber = hasNumber ? nextNumber++ : 0;
                 int width = 0, start = 0;
                 for (int i = 0; i < paragraph.Length; ++i)
                 {
                     int advance = GlyphFor(paragraph[i]).Width;
-                    if (width + advance > Right - Left)
+                    if (width + advance > maxWidth)
                     {
-                        lines.Add(paragraph.Substring(start, i - start));
+                        lines.Add(new KeyValuePair<string, int>(paragraph.Substring(start, i - start), lineNumber));
+                        lineNumber = 0;
                         start = i;
                         width = 0;
                     }
                     width += advance;
                 }
-                lines.Add(paragraph.Substring(start));
+                lines.Add(new KeyValuePair<string, int>(paragraph.Substring(start), lineNumber));
                 if (lines.Count > NoteLines)
-                    throw new ArgumentException("便签最多 5 行，每行最多 11 个全宽字符。");
+                    throw new ArgumentException(autoNumber
+                        ? "便签最多 6 行，自动编号时每行最多 10 个全宽字符。"
+                        : "便签最多 6 行，每行最多 11 个全宽字符。");
             }
             var page = new Canvas();
-            page.Text("便签", Left, 12);
-            page.RightText(Time(syncedAt, showSyncTime ? "MM/dd HH:mm" : "MM/dd"), Right, 12);
-            page.Rule(Left, Right - 1, 42);
-            for (int i = 0; i < lines.Count; i++) page.Text(lines[i], Left, 55 + i * 25);
+            page.Text("便签", left, 6, bold: true);
+            RightMediumText(page, Time(syncedAt, showSyncTime ? "MM/dd HH:mm" : "MM/dd"), right, 8);
+            page.Rule(left, right - 1, 26);
+            page.Rule(left, right - 1, 27);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                int y = 37 + i * 27;
+                if (autoNumber && lines[i].Value > 0)
+                    PaperPixelFont.DrawMedium(lines[i].Value.ToString(Invariant) + ".", left, y + 2, page.Dot);
+                page.Text(lines[i].Key, bodyLeft, y, bold: true);
+            }
             return page.Bytes;
         }
 
@@ -354,25 +371,37 @@ namespace CodexToolsHost.Paper
                     return advance;
                 }
             }
-            public void RightText(string value, int x, int y)
+            public void RightText(string value, int x, int y, bool bold = false)
             {
                 int width = 0;
                 foreach (char character in value) width += GlyphFor(character).Width;
-                Text(value, x - width, y);
+                Text(value, x - width, y, bold: bold);
             }
-            public void Text(string value, int x, int y, int scale = 1, bool white = false)
+            public void Text(string value, int x, int y, int scale = 1, bool white = false, bool bold = false)
             {
                 foreach (char character in value)
                 {
                     Glyph glyph = GlyphFor(character);
                     for (int row = 0; row < 16; ++row)
                         for (int col = 0; col < glyph.Width; ++col)
-                            if ((glyph.Bits[row * 2 + col / 8] & (128 >> (col % 8))) != 0)
+                            if (GlyphPixel(glyph, row, col))
+                            {
+                                bool widen = bold && scale == 1 && col + 2 < glyph.Width &&
+                                    !GlyphPixel(glyph, row, col + 1) && !GlyphPixel(glyph, row, col + 2);
                                 for (int dy = 0; dy < scale; ++dy)
+                                {
                                     for (int dx = 0; dx < scale; dx++)
                                         Pixel(x + col * scale + dx, y + row * scale + dy, !white);
+                                    if (widen)
+                                        Pixel(x + col + 1, y + row + dy, !white);
+                                }
+                            }
                     x += glyph.Width * scale;
                 }
+            }
+            private static bool GlyphPixel(Glyph glyph, int row, int col)
+            {
+                return (glyph.Bits[row * 2 + col / 8] & (128 >> (col % 8))) != 0;
             }
         }
     }
