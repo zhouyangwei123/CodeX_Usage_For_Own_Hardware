@@ -15,7 +15,19 @@ namespace CodexToolsHost.Usage
         private UsageReport report = new UsageReport();
         private bool disposed;
         public event Action Changed;
-        public UsageReport Report { get { lock (gate) return report; } }
+        private UsageReport projected;
+        public bool ExcludeCachedInput { get; set; }
+        public UsageReport Report
+        {
+            get
+            {
+                lock (gate)
+                {
+                    if (!ExcludeCachedInput) return report;
+                    return projected ?? (projected = report.WithoutCache());
+                }
+            }
+        }
         public LocalUsageService(string codexHome)
         {
             scanner = new UsageScanner(ResolveHome(codexHome));
@@ -50,7 +62,7 @@ namespace CodexToolsHost.Usage
             try
             {
                 UsageReport next = scanner.Scan(stopping.Token);
-                lock (gate) { if (disposed) return; report = next; }
+                lock (gate) { if (disposed) return; report = next; projected = null; }
                 Notify();
             }
             catch (OperationCanceledException) { }
@@ -61,10 +73,11 @@ namespace CodexToolsHost.Usage
                 lock (gate)
                 {
                     if (disposed) return;
+                    projected = null;
                     report = new UsageReport { Source = report.Source, Rows = report.Rows, UpdatedAt = report.UpdatedAt,
                         TokenSpeed = new TokenSpeedSnapshot { AsOf = DateTimeOffset.UtcNow, IsReady = false, Status = "读取失败" },
                         RecentActivity = report.RecentActivity, LastObservedEventAt = report.LastObservedEventAt,
-                        TodayHourlyTokens = report.TodayHourlyTokens,
+                        TodayHourlyTokens = report.TodayHourlyTokens, CachedHourly = report.CachedHourly,
                         ActivitySourceAvailable = report.ActivitySourceAvailable, IsScanComplete = false, ScanFailed = true,
                         FilesDiscovered = report.FilesDiscovered, IsImported = report.IsImported, PeriodKind = report.PeriodKind,
                         ImportedApiEstimateUsd = report.ImportedApiEstimateUsd,

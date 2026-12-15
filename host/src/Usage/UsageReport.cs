@@ -30,6 +30,28 @@ namespace CodexToolsHost.Usage
         public ReadOnlyCollection<UsageActivityEvent> RecentActivity { get; internal set; }
         // The curve retains just over an hour of raw events. Keep a separate bounded daily histogram.
         internal ReadOnlyCollection<decimal> TodayHourlyTokens { get; set; }
+        internal ReadOnlyCollection<decimal> CachedHourly { get; set; }
+        public bool ExcludesCache { get; private set; }
+
+        // Preserve canonical input and cache in the scanner. Only project copies
+        // at the local display boundary, never account or imported data.
+        internal UsageReport WithoutCache()
+        {
+            if (ExcludesCache || IsImported) return this;
+            var view = (UsageReport)MemberwiseClone();
+            view.ExcludesCache = true;
+            view.Rows = Rows.Select(r => new UsageRow { SessionId = r.SessionId, Model = r.Model,
+                LastActivity = r.LastActivity, Day = r.Day, CachedInputTokens = r.CachedInputTokens,
+                InputTokens = r.InputTokens - r.CachedInputTokens, OutputTokens = r.OutputTokens,
+                ReasoningOutputTokens = r.ReasoningOutputTokens }).ToList().AsReadOnly();
+            view.RecentActivity = RecentActivity.Select(r => new UsageActivityEvent { Time = r.Time,
+                InputTokens = r.InputTokens - r.CachedInputTokens, CachedInputTokens = r.CachedInputTokens,
+                OutputTokens = r.OutputTokens }).ToList().AsReadOnly();
+            if (TodayHourlyTokens != null && CachedHourly != null)
+                view.TodayHourlyTokens = TodayHourlyTokens.Zip(CachedHourly, (total, cache) => total - cache).ToList().AsReadOnly();
+            return view;
+        }
+
         public DateTimeOffset? LastObservedEventAt { get; internal set; }
         // A readable empty source is available; incomplete/failed scans must not imply observed zero.
         public bool ActivitySourceAvailable { get; internal set; }
@@ -65,15 +87,19 @@ namespace CodexToolsHost.Usage
             }
             return result;
         }
-        public static string ToCsv(IEnumerable<UsageRow> rows, string source)
+        public static string ToCsv(IEnumerable<UsageRow> rows, string source, bool excludeCache = false)
         {
-            StringBuilder csv = new StringBuilder("来源,日期,会话,模型,输入含缓存,缓存输入,输出,总计,最近活动\r\n");
+            StringBuilder csv = new StringBuilder(excludeCache
+                ? "来源,日期,会话,模型,未缓存输入,缓存输入,输出,未缓存输入加输出,最近活动,其中推理输出,含缓存总量\r\n"
+                : "来源,日期,会话,模型,输入含缓存,缓存输入,输出,总计,最近活动,其中推理输出,含缓存总量\r\n");
             foreach (UsageRow row in rows)
             {
                 string[] cells = { source, row.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), row.SessionId, row.Model,
                     row.InputTokens.ToString(CultureInfo.InvariantCulture), row.CachedInputTokens.ToString(CultureInfo.InvariantCulture),
                     row.OutputTokens.ToString(CultureInfo.InvariantCulture), row.TotalTokens.ToString(CultureInfo.InvariantCulture),
-                    row.LastActivity == default(DateTimeOffset) ? "" : row.LastActivity.ToString("o", CultureInfo.InvariantCulture) };
+                    row.LastActivity == default(DateTimeOffset) ? "" : row.LastActivity.ToString("o", CultureInfo.InvariantCulture),
+                    row.ReasoningOutputTokens.ToString(CultureInfo.InvariantCulture),
+                    (row.TotalTokens + (excludeCache ? row.CachedInputTokens : 0)).ToString(CultureInfo.InvariantCulture) };
                 csv.AppendLine(string.Join(",", cells.Select(CsvCell).ToArray()));
             }
             return csv.ToString();

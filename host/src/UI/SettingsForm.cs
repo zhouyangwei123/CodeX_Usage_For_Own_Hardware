@@ -242,7 +242,9 @@ namespace CodexToolsHost.UI
             if (_usage != null)
             {
                 var usagePage = new TabPage("用量清单") { Padding = new Padding(0) };
-                usagePage.Controls.Add(new UsagePanel(_usage, _bridge, _config) { Dock = DockStyle.Fill });
+                var usagePanel = new UsagePanel(_usage, _bridge, _config) { Dock = DockStyle.Fill };
+                if (_paper != null) usagePanel.InputModeChanged += _paper.QueueUsageUpdate;
+                usagePage.Controls.Add(usagePanel);
                 _tabs.TabPages.Add(usagePage);
             }
             foreach (TabPage page in _tabs.TabPages)

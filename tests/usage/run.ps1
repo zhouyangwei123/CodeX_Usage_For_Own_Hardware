@@ -12,6 +12,10 @@ foreach($name in @('UIAutomationClient','UIAutomationTypes','WindowsBase')) {
  $dll=(Get-ChildItem -LiteralPath "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\$name" -Filter "$name.dll" -Recurse | Select-Object -First 1).FullName
  $references += "/r:$dll"
 }
+$references += "/resource:$repo\host\lib\ZstdSharp-0.8.6\ZstdSharp.dll,CodexToolsHost.Usage.ZstdSharp.dll"
+foreach ($name in @('System.Buffers','System.Numerics.Vectors','System.Runtime.CompilerServices.Unsafe','System.Threading.Tasks.Extensions','System.Memory')) {
+    $references += "/resource:$repo\host\lib\LibreHardwareMonitor-0.9.6\$name.dll,CodexToolsHost.Dependencies.$name.dll"
+}
 & $compiler /nologo /target:exe /main:UsageTests $references "/out:$exe" $sources
 if ($LASTEXITCODE -ne 0) { throw 'Usage focused compilation failed.' }
 if ($Live) { & $exe --live } else { & $exe }

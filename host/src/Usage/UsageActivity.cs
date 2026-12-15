@@ -8,6 +8,7 @@ namespace CodexToolsHost.Usage
     public sealed class UsageActivityEvent
     {
         public DateTimeOffset Time { get; internal set; }
+        internal long CachedInputTokens { get; set; }
         public long InputTokens { get; internal set; }
         public long OutputTokens { get; internal set; }
     }

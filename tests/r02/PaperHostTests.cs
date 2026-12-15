@@ -98,6 +98,7 @@ internal static class PaperHostTests
             CheckAntigravityResets();
             CheckAntigravityService();
             CheckStudioFrames(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")));
+            CheckTokenDetail(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")));
             CheckEndOfDayFrames(Path.GetFullPath(Path.Combine(args[0], "..", "r02-previews")));
             CheckStudioConfig(args[0]);
             CheckFullDayUsage(args[0]);
@@ -374,7 +375,7 @@ internal static class PaperHostTests
                 MediumPixelsMatch(shown, "12/05", 192 - MediumWidth("12/05"), 4) &&
                 MediumPixelsMatch(shown, "7D", 8, 54) && MediumPixelsMatch(shown, "68%", 124 - MediumWidth("68%"), 54) &&
                 MediumPixelsMatch(shown, "12/09", 192 - MediumWidth("12/09"), 54) &&
-                MediumPixelsMatch(shown, "DAY 1.84M", 8, 82) && MediumPixelsMatch(shown, "RATE 3.1K/M", 192 - MediumWidth("RATE 3.1K/M"), 82) &&
+                MediumPixelsMatch(shown, "DAY 1.84M", 8, 82) && MediumPixelsMatch(shown, "1H 3.1K/M", 192 - MediumWidth("1H 3.1K/M"), 82) &&
                 MediumPixelsMatch(shown, "5H", 8, 142) && MediumPixelsMatch(shown, "7D", 8, 169) &&
                 MediumPixelsMatch(lowPreview, "7D 17%", 192 - MediumWidth("7D 17%"), 29),
                 "quota uses exact medium-size dates, labels, percentages, reset times, totals and rates");
@@ -391,8 +392,8 @@ internal static class PaperHostTests
         using (var wide = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, quotaUsage)))
         {
             int dayEnd = 8 + MediumWidth("DAY 12.8M");
-            int rateStart = 192 - MediumWidth("RATE 99.9K/M");
-            Check(MediumPixelsMatch(wide, "DAY 12.8M", 8, 82) && MediumPixelsMatch(wide, "RATE 99.9K/M", rateStart, 82) &&
+            int rateStart = 192 - MediumWidth("1H 99.9K/M");
+            Check(MediumPixelsMatch(wide, "DAY 12.8M", 8, 82) && MediumPixelsMatch(wide, "1H 99.9K/M", rateStart, 82) &&
                 rateStart - dayEnd >= 10 && BlackPixels(wide, dayEnd, 80, rateStart - dayEnd, 16) == 0,
                 "wide daily and rate labels keep a clear gap");
         }
@@ -400,8 +401,8 @@ internal static class PaperHostTests
         using (var idle = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true, Report(now, new List<UsageActivityEvent>()))))
         using (var small = PaperRender.Preview(PaperRender.QuotaDual(codex, agy, now, true,
             Report(now, new List<UsageActivityEvent> { Activity(now.AddMinutes(-5), 51000, 0) }))))
-            Check(MediumPixelsMatch(noUsage, "DAY --", 8, 82) && MediumPixelsMatch(noUsage, "RATE --", 192 - MediumWidth("RATE --"), 82) &&
-                MediumPixelsMatch(idle, "RATE 0/M", 192 - MediumWidth("RATE 0/M"), 82) && MediumPixelsMatch(small, "RATE 850/M", 192 - MediumWidth("RATE 850/M"), 82),
+            Check(MediumPixelsMatch(noUsage, "DAY --", 8, 82) && MediumPixelsMatch(noUsage, "1H --", 192 - MediumWidth("1H --"), 82) &&
+                MediumPixelsMatch(idle, "1H 0/M", 192 - MediumWidth("1H 0/M"), 82) && MediumPixelsMatch(small, "1H 850/M", 192 - MediumWidth("1H 850/M"), 82),
                 "quota distinguishes unavailable, observed zero and sub-thousand token rates");
 
         var rows = new List<UsageRow>();
@@ -559,6 +560,28 @@ internal static class PaperHostTests
                         throw new Exception(name + " was not enlarged pixel for pixel");
             two.Save(Path.Combine(output, name + "-2x.png"), ImageFormat.Png);
         }
+    }
+
+    private static void CheckTokenDetail(string output)
+    {
+        var now = new DateTimeOffset(2026, 12, 15, 11, 30, 0, TimeSpan.FromHours(8));
+        var row = new UsageRow();
+        Set(row, "Day", now.LocalDateTime.Date);
+        Set(row, "LastActivity", now);
+        Set(row, "InputTokens", 6662896L);
+        Set(row, "CachedInputTokens", 6478514L);
+        Set(row, "OutputTokens", 25992L);
+        var report = Report(now, new List<UsageActivityEvent>());
+        Set(report, "Rows", new List<UsageRow> { row }.AsReadOnly());
+        var net = (UsageReport)typeof(UsageReport).GetMethod("WithoutCache",
+            BindingFlags.Instance | BindingFlags.NonPublic).Invoke(report, null);
+        byte[] frame = PaperRender.TokenDetail(net, now);
+        using (var bitmap = PaperRender.Preview(frame))
+            Check(frame.Length == 5000 && MediumPixelsMatch(bitmap, "97.2%", 192 - MediumWidth("97.2%"), 141) &&
+                net.Totals.TotalTokens == 210374 && report.Totals.TotalTokens == 6688888 &&
+                !frame.SequenceEqual(PaperRender.TokenDetail(report, now)), "token detail cache rate, net and raw totals");
+        SaveStudioPreview(output, "token-detail-net", frame);
+        SaveStudioPreview(output, "token-detail-raw", PaperRender.TokenDetail(report, now));
     }
 
     private static void CheckEndOfDayFrames(string output)

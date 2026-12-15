@@ -102,6 +102,7 @@ namespace CodexToolsHost.Model
             PaperNoteAutoNumber = true;
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
+            ExcludeCachedInput = true;
             UpdateChecksEnabled = true;
             QuotaHudX = null;
             QuotaHudY = null;
@@ -173,6 +174,7 @@ namespace CodexToolsHost.Model
         public string PaperQrPhone { get; set; }
         public bool PaperNoteAutoNumber { get; set; }
         public bool QuotaHudChartExpanded { get; set; }
+        public bool ExcludeCachedInput { get; set; }
         public string UsageDisplayScope { get; set; }
         public bool UpdateChecksEnabled { get; set; }
         public int? QuotaHudX { get; set; }
@@ -342,6 +344,7 @@ namespace CodexToolsHost.Model
                 values["paperNoteAutoNumber"] = PaperNoteAutoNumber;
             }
             values["quotaHudChartExpanded"] = QuotaHudChartExpanded;
+            values["excludeCachedInput"] = ExcludeCachedInput;
             values["usageDisplayScope"] = NormalizeUsageScope(UsageDisplayScope);
             values["updateChecksEnabled"] = UpdateChecksEnabled;
             values["quotaHudX"] = QuotaHudX;
@@ -508,6 +511,7 @@ namespace CodexToolsHost.Model
                 NormalizePaperStudioSettings();
             }
             QuotaHudChartExpanded = ReadBool(values, "quotaHudChartExpanded") ?? true;
+            ExcludeCachedInput = ReadBool(values, "excludeCachedInput") ?? true;
             UsageDisplayScope = NormalizeUsageScope(ReadString(values, "usageDisplayScope"));
             UpdateChecksEnabled = ReadBool(values, "updateChecksEnabled") ?? true;
             QuotaHudX = ReadInt(values, "quotaHudX");

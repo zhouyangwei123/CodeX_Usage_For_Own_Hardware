@@ -1,5 +1,7 @@
 # CodeX Usage (R0.2 墨水屏版)
 
+[上位机 0.6.18 使用说明](docs/R02-HOST-0.6.18.md) · 压缩日志、逐响应去重、缓存统计切换及 Codex 用量明细页。
+
 > **分支说明**：默认分支 `main` 现已全面切换为 **R0.2 墨水屏上位机 + STM32G474CCT6 嵌入式固件（App 0.8 / Boot 1.0）**。旧款 128×64 OLED 硬件版本已归档至 [v0.6.3 Release](https://github.com/zhouyangwei123/CodeX_Usage_For_Own_Hardware/releases/tag/v0.6.3) 与 `feat/account-oled-pixel-20261023` 分支，后续不再维护。
 
 - `host/`：Windows WinForms 单文件上位机（`.NET Framework 4.8`，`./host/build.ps1` 输出 `host/release/CodexToolsHost.exe`）。支持双平台（Codex + Antigravity）额度盘、70 天 / 24 小时 1-bit 抖动热力图、每小时统计小票/日报、内置固定微信二维码、自由编排 3 个动态页槽及 Page 3 持久化启动页。

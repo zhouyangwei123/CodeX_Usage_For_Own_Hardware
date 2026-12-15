@@ -45,6 +45,85 @@ internal static class UsageTests
     public static int Main(string[] args)
     {
         if (args.Contains("--live")) return Live();
+        Test("local display toggle persists, projects hourly and last minute once", delegate {
+            var config = AppConfig.LoadR02(Home);
+            Check(config.ExcludeCachedInput,"default input mode");
+            config.PaperSlot1 = "token_detail";
+            string now = DateTimeOffset.UtcNow.AddMilliseconds(-100).ToString("o");
+            Write("live", Meta("a",null) + "{\"type\":\"token_usage_record\",\"timestamp\":\"" + now +
+                "\",\"payload\":{\"response_id\":\"r1\",\"thread_id\":\"a\",\"usage\":{\"input_tokens\":120,\"cached_input_tokens\":90,\"output_tokens\":20,\"reasoning_output_tokens\":5}}}\n");
+            using (var service = new LocalUsageService(Home))
+            {
+                service.RefreshAsync().Wait();
+                using (var panel = new UsagePanel(service,null,config))
+                {
+                    var mode = (ComboBox)panel.Controls.Find("usageInputMode", true).Single();
+                    var net = service.Report;
+                    Check(net.Totals.TotalTokens == 50 && net.TodayHourlyTokens.Sum() == 50 &&
+                        UsageActivity.Create(net,DateTimeOffset.UtcNow).InputTokensPerMinute == 30, "net projection");
+                    mode.SelectedIndex = 1;
+                    config.Save();
+                    var loaded = AppConfig.LoadR02(Home);
+                    Check(!loaded.ExcludeCachedInput && loaded.PaperSlot1 == "token_detail" &&
+                        service.Report.Totals.TotalTokens == 140 && service.Report.TodayHourlyTokens.Sum() == 140 &&
+                        UsageActivity.Create(service.Report,DateTimeOffset.UtcNow).InputTokensPerMinute == 120, "raw projection or reload");
+                    mode.SelectedIndex = 0;
+                    config.Save();
+                    Check(AppConfig.LoadR02(Home).ExcludeCachedInput && service.Report.Totals.TotalTokens == 50, "net reload");
+                }
+            }
+        });
+        Test("compressed page, duplicate representations and damage", delegate {
+            string page = Path.Combine(Home,"sessions","old.jsonl");
+            // One synthetic Zstandard frame: paginated session a, 1,000,000 in and 20,000 out.
+            byte[] compressed = Convert.FromBase64String("KLUv/WAkAEUFAJKJHhyAtW3dPVYK2VwiioS9eBHGYeIz3h6XC9B0c6CHxXvvoXeNx0jkJPR3jTE2irpTi35/Jxg/c41QbAP6keJLPduBLd7DZF8ZK9qSXooR6HcGQMbmJEy0F0bbAcmUmQRpGKCjkAcBJWpL33fx4zFQf5dize7reBJuYx6bEQAgED2v4G7JGdN4gQSdMjFHjFpPAhEwX3OQww74vyD+1bEq9iFlbMBSTw==");
+            File.WriteAllBytes(page+".zst", compressed);
+            string meta = Meta("a",null).Replace("\"id\":","\"history_mode\":\"paginated\",\"id\":");
+            Write("rollout-a_page", meta + Event(1000010,20002,true,2));
+            var scanner = new UsageScanner(Home);
+            var r = scanner.Scan(CancellationToken.None);
+            Check(r.FilesDiscovered == 2 && r.Totals.TotalTokens == 1020012 &&
+                r.Rows.Single(x => x.Day.Day == 25).TotalTokens == 12, "zstd page not decoded or attributed");
+            Check(scanner.Scan(CancellationToken.None).BytesRead == 0,"immutable page read twice");
+            File.WriteAllText(page, meta + Event(1000000,20000,true,1));
+            Check(Scan().FilesDiscovered == 2,"zst and plain page counted twice");
+            File.Delete(page);
+            File.WriteAllBytes(page+".zst", compressed.Take(compressed.Length - 8).ToArray());
+            r = Scan();
+            Check(!r.IsScanComplete && r.Totals.TotalTokens == 0 && r.Warnings.Any(w=>w.Contains("解码")), "bad page opened spike");
+        });
+        Test("response owner, replay, raw/net, cache and reasoning", delegate {
+            string line = "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-09-25T03:00:02Z\",\"payload\":{\"response_id\":\"r1\",\"thread_id\":\"a\",\"model\":\"test\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":90,\"output_tokens\":20,\"reasoning_output_tokens\":5,\"total_tokens\":120}}}\n";
+            Write("one", Meta("a", null) + line + line + Event(100,20,true,3) +
+                line.Replace("r1","r2").Replace("\"a\"","\"other\"") + line.Replace("r1","r3"));
+            var r = Scan();
+            var n = r.WithoutCache();
+            Check(r.Totals.TotalTokens == 240 && n.Totals.TotalTokens == 60 &&
+                n.Totals.InputTokens == 20 && n.Totals.CachedInputTokens == 180 &&
+                n.Totals.ReasoningOutputTokens == 10 && n.WithoutCache() == n, "duplicate or wrong cache mode");
+            Check(UsageReport.ToCsv(n.Rows,"test",true).Contains("未缓存输入"),"CSV net heading");
+        });
+        Test("legacy first then modern in same page", delegate {
+            Write("mixed", Meta("a", null) + Event(100,20,true,1) +
+                "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-09-25T03:00:02Z\",\"payload\":{\"response_id\":\"r1\",\"thread_id\":\"a\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n" +
+                Event(110,22,true,3));
+            Check(Scan().Totals.TotalTokens == 132, "mixed page counted twice or missing history");
+        });
+        Test("orphan continuation uses last or just establishes baseline", delegate {
+            string meta = Meta("a",null).Replace("\"id\":","\"history_mode\":\"paginated\",\"id\":");
+            string first = Event(1000000,20000,true,1);
+            string path = Write("rollout-a_page", meta + first + Event(1000010,20002,true,2));
+            Check(Scan().Totals.TotalTokens == 12, "orphan total leaked");
+            File.WriteAllText(path, meta + first.Replace("\"total_token_usage\":",
+                "\"last_token_usage\":{\"input_tokens\":20,\"output_tokens\":5},\"total_token_usage\":") + Event(1000010,20002,true,2));
+            Check(Scan().Totals.TotalTokens == 37, "orphan last missing");
+        });
+        Test("resumed previous checkpoint never reopens a response", delegate {
+            string replay = Event(100,20,true,3).Replace("\"total_token_usage\":",
+                "\"last_token_usage\":{\"input_tokens\":30,\"output_tokens\":5},\"total_token_usage\":");
+            Write("one", Meta("a", null) + Event(100,20,true,1) + Event(150,30,true,2) + replay);
+            Check(Scan().Totals.TotalTokens == 180, "stale checkpoint was counted");
+        });
         Test("cumulative duplicates and repeat refresh", delegate {
             string path = Write("one", Meta("a", null) + Event(100, 20, true, 1) + Event(100, 20, true, 2));
             UsageScanner scanner = new UsageScanner(Home); UsageReport a = scanner.Scan(CancellationToken.None);

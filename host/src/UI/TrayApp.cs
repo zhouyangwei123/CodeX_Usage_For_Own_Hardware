@@ -45,7 +45,7 @@ namespace CodexToolsHost.UI
             string codexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
             if (string.IsNullOrWhiteSpace(codexHome))
                 codexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
-            _usage = new LocalUsageService(codexHome);
+            _usage = new LocalUsageService(codexHome) { ExcludeCachedInput = config.ExcludeCachedInput };
             _bridge.UsageSource = _usage;
             if (_bridge.UsesPaper)
             {

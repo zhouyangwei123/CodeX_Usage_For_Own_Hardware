@@ -65,6 +65,12 @@ $Resources = @($LhmDlls | ForEach-Object {
 })
 $Resources += "/resource:$(Join-Path $Root 'assets\round16.bin.gz'),CodexToolsHost.Paper.Round16"
 $Resources += "/resource:$(Join-Path $Root 'assets\round16-OFL.txt'),CodexToolsHost.Notices.Round16.txt"
+$Zstd = Join-Path $Root 'lib\ZstdSharp-0.8.6\ZstdSharp.dll'
+if ((Get-FileHash -LiteralPath $Zstd -Algorithm SHA256).Hash -ne '654AA27C8F70C821D2D8402DB95C313A8451B2A2264BF51D7FFC9E195BEFE22A') {
+    throw 'ZstdSharp.Port 0.8.6 校验失败。'
+}
+$Resources += "/resource:$Zstd,CodexToolsHost.Usage.ZstdSharp.dll"
+$Resources += "/resource:$(Join-Path $Root 'lib\ZstdSharp-0.8.6\LICENSE'),CodexToolsHost.Notices.ZstdSharp.txt"
 $Resources += "/resource:$WeChatQrPath,CodexToolsHost.Paper.WeChatQr"
 $NoticePath = Join-Path $Root 'THIRD-PARTY-NOTICES.md'
 if (Test-Path -LiteralPath $NoticePath -PathType Leaf) {

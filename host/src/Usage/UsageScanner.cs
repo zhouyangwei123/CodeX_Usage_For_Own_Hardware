@@ -35,7 +35,8 @@ namespace CodexToolsHost.Usage
         {
             internal DateTimeOffset Time;
             internal Counts Total, Last;
-            internal string Model;
+            internal string Model, ResponseId;
+            internal bool Covered, Continuation;
             internal bool InheritedContext;
         }
         private sealed class FileState
@@ -46,6 +47,7 @@ namespace CodexToolsHost.Usage
             internal long Offset, Length;
             internal bool Archive, Oversize, InheritedContext, Partial, Paginated;
             internal string Anchor;
+            internal bool HasResponses, Continuation, HasSnapshot;
             internal List<TokenEvent> Events = new List<TokenEvent>();
             internal HashSet<string> Warnings = new HashSet<string>();
         }
@@ -56,8 +58,9 @@ namespace CodexToolsHost.Usage
             DateTimeOffset scanTime = DateTimeOffset.Now;
             HashSet<string> warnings = new HashSet<string>();
             bool sourceAvailable = Directory.Exists(Path.Combine(home, "sessions")) || Directory.Exists(Path.Combine(home, "archived_sessions"));
+            bool rediscover = knownPaths == null || DateTime.UtcNow >= nextDiscovery;
             bool changed = lastReport == null || (nextFutureEvent.HasValue && nextFutureEvent.Value <= scanTime);
-            if (knownPaths == null || DateTime.UtcNow >= nextDiscovery)
+            if (rediscover)
             {
                 List<string> discovered = new List<string>();
                 foreach (string folder in new[] { "sessions", "archived_sessions" })
@@ -73,17 +76,23 @@ namespace CodexToolsHost.Usage
             HashSet<string> present = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
             foreach (string old in files.Keys.Where(x => !present.Contains(x)).ToArray()) { files.Remove(old); changed = true; }
             long read = 0;
-            foreach (string path in paths.OrderBy(x => files.ContainsKey(x) ? 1 : 0).ThenBy(x => x, StringComparer.OrdinalIgnoreCase))
+            // Keep current plain logs responsive while cold archives are indexed.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            foreach (string path in paths.OrderBy(x => x.EndsWith(".zst", StringComparison.OrdinalIgnoreCase) ? 2 : files.ContainsKey(x) ? 1 : 0).ThenBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
                 cancellation.ThrowIfCancellationRequested();
                 try
                 {
+                    FileState cached;
+                    if (!rediscover && path.EndsWith(".zst", StringComparison.OrdinalIgnoreCase) &&
+                        files.TryGetValue(path, out cached) && cached.Offset == cached.Length) continue;
                     FileInfo info = new FileInfo(path);
                     if (!info.Exists) { warnings.Add("部分已发现日志暂不可用，保留上次记录并等待重新发现。"); continue; }
                     FileState state;
                     bool exists = files.TryGetValue(path, out state);
                     bool modified = !exists || info.LastWriteTimeUtc != state.Modified || info.Length != state.Length;
-                    if (!exists || info.Length < state.Offset ||
+                    bool compressed = path.EndsWith(".zst", StringComparison.OrdinalIgnoreCase);
+                    if (!exists || (compressed && modified) || info.Length < state.Offset ||
                         (info.Length == state.Offset && info.LastWriteTimeUtc != state.Modified) ||
                         (modified && state.Offset > 0 && state.Anchor != null && Anchor(path, state.Offset, ref read) != state.Anchor))
                     {
@@ -91,7 +100,18 @@ namespace CodexToolsHost.Usage
                         files[path] = state; changed = true;
                     }
                     state.Length = info.Length;
-                    if (state.Offset < info.Length && read < RefreshByteBudget && (!state.Partial || modified))
+                    state.Continuation = Path.GetFileName(path).StartsWith("rollout-", StringComparison.OrdinalIgnoreCase)
+                        && Path.GetFileName(path).Contains("_");
+                    if (compressed)
+                    {
+                        // One immutable numeric index per archive, invalidated by size or mtime.
+                        if (state.Offset < info.Length && read < RefreshByteBudget && clock.ElapsedMilliseconds < 350)
+                        {
+                            ReadArchive(path, state, ref read, cancellation);
+                            changed = true;
+                        }
+                    }
+                    else if (state.Offset < info.Length && read < RefreshByteBudget && (!state.Partial || modified))
                     { Read(path, state, ref read, cancellation); state.Anchor = Anchor(path, state.Offset, ref read); changed = true; }
                     state.Modified = info.LastWriteTimeUtc;
                 }
@@ -111,6 +131,7 @@ namespace CodexToolsHost.Usage
                 lastReport = new UsageReport { Rows = lastReport.Rows,
                     TokenSpeed = speed.Snapshot(scanTime, sourceAvailable && pending == 0),
                     RecentActivity = lastReport.RecentActivity.Where(x => x.Time >= scanTime.AddSeconds(-UsageActivity.RetentionSeconds)).ToList().AsReadOnly(),
+                    CachedHourly = lastReport.CachedHourly,
                     TodayHourlyTokens = lastReport.UpdatedAt.LocalDateTime.Date == scanTime.LocalDateTime.Date
                         ? lastReport.TodayHourlyTokens : null,
                     LastObservedEventAt = lastReport.LastObservedEventAt, ActivitySourceAvailable = sourceAvailable, IsScanComplete = complete,
@@ -130,6 +151,7 @@ namespace CodexToolsHost.Usage
                 if (state.Partial || state.Oversize) warnings.Add("日志末行尚未写完，等待下次刷新。");
                 if (state.Id == null && state.Events.Count > 0) warnings.Add("有用量缺少会话标识，已排除以免重复计数。");
             }
+            var responseIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (FileState state in canonical)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -140,8 +162,28 @@ namespace CodexToolsHost.Usage
                 int parentIndex = 0;
                 bool prefix = state.Parent != null;
                 HashSet<string> seenLast = new HashSet<string>();
+                var seenTotals = new HashSet<string>();
                 foreach (TokenEvent item in state.Events)
                 {
+                    // The response is authoritative. Snapshots on the same modern page
+                    // are only anchors for a possible legacy page, never extra usage.
+                    if (item.ResponseId != null)
+                    {
+                        if (item.InheritedContext || !responseIds.Add(item.ResponseId)) continue;
+                        rows.Add(new UsageRow { Day = item.Time.LocalDateTime.Date, LastActivity = item.Time,
+                            SessionId = state.Id, Model = item.Model, InputTokens = item.Last.Input,
+                            CachedInputTokens = item.Last.Cache, OutputTokens = item.Last.Output,
+                            ReasoningOutputTokens = item.Last.Reasoning });
+                        continue;
+                    }
+                    // A resumed page can replay an older cumulative checkpoint
+                    // with a fresh timestamp, even after a larger total was logged.
+                    if (item.Total != null && !seenTotals.Add(item.Total.Key)) continue;
+                    if (item.Covered)
+                    {
+                        if (item.Total != null) baseline = item.Total;
+                        continue;
+                    }
                     Counts delta;
                     if (item.Total != null)
                     {
@@ -153,6 +195,13 @@ namespace CodexToolsHost.Usage
                         }
                         else delta = new Counts { Input = item.Total.Input - baseline.Input, Cache = item.Total.Cache - baseline.Cache,
                             Output = item.Total.Output - baseline.Output, Reasoning = item.Total.Reasoning - baseline.Reasoning };
+                        if (state.Paginated && (baseline.Input == 0 && baseline.Output == 0 && item.Continuation ||
+                            (item.Continuation || baseline.Input == 0 && baseline.Output == 0) &&
+                            item.Last != null && !SameCounts(item.Last, delta)))
+                        {
+                            warnings.Add("分页缺少前序累计值，仅计入可核实的本次用量。");
+                            delta = item.Last ?? new Counts();
+                        }
                         baseline = item.Total;
                     }
                     else
@@ -192,10 +241,14 @@ namespace CodexToolsHost.Usage
             List<UsageRow> grouped = observed.GroupBy(x => new { x.Day, x.SessionId, x.Model }).Select(x => UsageReport.Sum(x, x.Key.SessionId, x.Key.Model))
                 .OrderByDescending(x => x.LastActivity).ToList();
             var todayHourly = new decimal[24];
+            var cachedHourly = new decimal[24];
             foreach (UsageRow row in observed.Where(x => x.Day == scanTime.LocalDateTime.Date))
+            {
                 todayHourly[row.LastActivity.LocalDateTime.Hour] += (decimal)row.InputTokens + row.OutputTokens;
+                cachedHourly[row.LastActivity.LocalDateTime.Hour] += row.CachedInputTokens;
+            }
             List<UsageActivityEvent> recent = observed.Where(x => x.LastActivity >= scanTime.AddSeconds(-UsageActivity.RetentionSeconds))
-                .OrderBy(x => x.LastActivity).Select(x => new UsageActivityEvent { Time = x.LastActivity, InputTokens = x.InputTokens, OutputTokens = x.OutputTokens }).ToList();
+                .OrderBy(x => x.LastActivity).Select(x => new UsageActivityEvent { Time = x.LastActivity, InputTokens = x.InputTokens, CachedInputTokens = x.CachedInputTokens, OutputTokens = x.OutputTokens }).ToList();
             DateTimeOffset? lastEvent = observed.Select(x => (DateTimeOffset?)x.LastActivity).Max();
             nextFutureEvent = rows.Where(x => x.LastActivity > scanTime).Select(x => (DateTimeOffset?)x.LastActivity).Min();
             activityOmittedThrough = null;
@@ -211,7 +264,7 @@ namespace CodexToolsHost.Usage
             bool scanComplete = sourceAvailable && !HasCoverageWarnings(warnings);
             AddBoundaryWarning(warnings);
             lastReport = new UsageReport { Rows = grouped.AsReadOnly(), RecentActivity = recent.AsReadOnly(), LastObservedEventAt = lastEvent,
-                TodayHourlyTokens = Array.AsReadOnly(todayHourly),
+                TodayHourlyTokens = Array.AsReadOnly(todayHourly), CachedHourly = Array.AsReadOnly(cachedHourly),
                 TokenSpeed = speed.Snapshot(scanTime, sourceAvailable && pending == 0),
                 ActivitySourceAvailable = sourceAvailable, IsScanComplete = scanComplete,
                 Warnings = warnings.OrderBy(x => x).ToList().AsReadOnly(), UpdatedAt = scanTime,
@@ -237,11 +290,11 @@ namespace CodexToolsHost.Usage
                 // Merge the numeric timeline before taking cumulative deltas; archive copies
                 // and overlapping pages must still contribute each event only once.
                 FileState first = pages[0];
-                return new FileState { Id = first.Id, Parent = first.Parent, Created = first.Created,
+                return new FileState { Id = first.Id, Parent = first.Parent, Created = first.Created, Paginated = true,
                     Events = pages.SelectMany(x => x.Events)
-                        .GroupBy(x => new { x.Time, x.Model, x.InheritedContext,
+                        .GroupBy(x => new { x.Time, x.Model, x.InheritedContext, x.ResponseId,
                             Total = x.Total == null ? null : x.Total.Key, Last = x.Last == null ? null : x.Last.Key })
-                        .Select(x => x.First()).OrderBy(x => x.Time).ToList() };
+                        .Select(x => x.FirstOrDefault(e => e.Covered) ?? x.First()).OrderBy(x => x.Time).ToList() };
             }
             return SelectCopy(pages, warnings);
         }
@@ -264,7 +317,7 @@ namespace CodexToolsHost.Usage
             for (int i = 0; i < prefix.Events.Count; i++)
             {
                 TokenEvent left = prefix.Events[i], right = complete.Events[i];
-                if (left.Time != right.Time || left.Model != right.Model || left.InheritedContext != right.InheritedContext ||
+                if (left.ResponseId != right.ResponseId || left.Time != right.Time || left.Model != right.Model || left.InheritedContext != right.InheritedContext ||
                     !SameCounts(left.Total, right.Total) || !SameCounts(left.Last, right.Last)) return false;
             }
             return true;
@@ -280,7 +333,10 @@ namespace CodexToolsHost.Usage
             if (!Directory.Exists(directory)) return;
             try
             {
-                foreach (string file in Directory.GetFiles(directory, "*.jsonl"))
+                foreach (string file in Directory.GetFiles(directory, "*.jsonl*"))
+                    if ((file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ||
+                        file.EndsWith(".jsonl.zst", StringComparison.OrdinalIgnoreCase)) &&
+                        !(file.EndsWith(".zst", StringComparison.OrdinalIgnoreCase) && File.Exists(file.Substring(0, file.Length - 4))))
                     if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0) paths.Add(file);
                 foreach (string child in Directory.GetDirectories(directory))
                     if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0) Discover(child, paths, warnings, cancellation);
@@ -288,6 +344,56 @@ namespace CodexToolsHost.Usage
             catch (IOException) { warnings.Add("部分日志目录暂不可读取。"); }
             catch (UnauthorizedAccessException) { warnings.Add("部分日志目录无读取权限。"); }
         }
+        private void ReadArchive(string path, FileState state, ref long read, CancellationToken cancellation)
+        {
+            try
+            {
+                using (var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var stream = CompressedLog.Open(input))
+                using (var line = new MemoryStream())
+                {
+                    byte[] buffer = new byte[65536];
+                    bool skip = false;
+                    int n;
+                    while ((n = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        for (int pos = 0; pos < n;)
+                        {
+                            int end = Array.IndexOf(buffer, (byte)10, pos, n - pos);
+                            int count = (end < 0 ? n : end) - pos;
+                            if (line.Length + count > MaxLineBytes) skip = true;
+                            if (!skip) line.Write(buffer, pos, count);
+                            if (end < 0) break;
+                            if (!skip) ParseLine(line, state, true);
+                            else state.Warnings.Add("超长日志行已跳过；若包含统计事件可能造成缺口。");
+                            line.SetLength(0); skip = false; pos = end + 1;
+                        }
+                    }
+                    if (skip || line.Length > 0) state.Partial = true;
+                    if (state.Id == null) state.Warnings.Add("压缩日志缺少会话标识。");
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                if (ex is OutOfMemoryException) throw;
+                state.Events.Clear(); state.Id = null;
+                state.Warnings.Add("压缩日志无法解码，已排除该文件；文件变更后重试。");
+            }
+            read += state.Length;
+            state.Offset = state.Length;
+        }
+
+        private void ParseLine(MemoryStream line, FileState state, bool archive)
+        {
+            // Inspect only the envelope before decoding large tool bodies.
+            int n = (int)line.Length;
+            string head = Encoding.UTF8.GetString(line.GetBuffer(), 0, Math.Min(n, 256));
+            if (head.Contains("\"response_item\"") || head.Contains("\"compacted\"")) return;
+            Parse((n <= 256 ? head : Encoding.UTF8.GetString(line.GetBuffer(), 0, n)).TrimStart('\uFEFF'), state, archive);
+        }
+
         private void Read(string path, FileState state, ref long bytesRead, CancellationToken cancellation)
         {
             using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -307,7 +413,7 @@ namespace CodexToolsHost.Usage
                         {
                             if (buffer[i] == 10)
                             {
-                                if (!state.Oversize) Parse(Encoding.UTF8.GetString(pending.GetBuffer(), 0, (int)pending.Length).TrimStart('\uFEFF'), state);
+                                if (!state.Oversize) ParseLine(pending, state, false);
                                 Array.Clear(pending.GetBuffer(), 0, (int)pending.Length); pending.SetLength(0); state.Oversize = false;
                             }
                             else if (!state.Oversize)
@@ -344,7 +450,7 @@ namespace CodexToolsHost.Usage
                 Array.Clear(bytes, 0, bytes.Length); return result;
             }
         }
-        private void Parse(string line, FileState state)
+        private void Parse(string line, FileState state, bool archive)
         {
             // Ignore ordinary response bodies. Lifecycle records are decoded transiently;
             // the tracker retains only identifiers and numeric timing, never their content.
@@ -358,7 +464,7 @@ namespace CodexToolsHost.Usage
                 Dictionary<string, object> payload = Object(value, "payload");
                 string type = Text(value, "type");
                 if (payload == null) return;
-                speed.Observe(value, state.Id);
+                if (!archive) speed.Observe(value, state.Id);
                 if (type == "session_meta")
                 {
                     if (state.Id != null) return;
@@ -374,16 +480,33 @@ namespace CodexToolsHost.Usage
                     string thread = Text(payload, "thread_id");
                     state.InheritedContext = thread != null && state.Id != null && thread != state.Id;
                 }
+                else if (type == "token_usage_record")
+                {
+                    string response = Text(payload, "response_id");
+                    string owner = Text(payload, "thread_id");
+                    Counts usage = ReadCounts(Object(payload, "usage"));
+                    DateTimeOffset stamp;
+                    if (string.IsNullOrWhiteSpace(response) || usage == null ||
+                        !DateTimeOffset.TryParse(Text(value, "timestamp"), CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal, out stamp)) throw new FormatException();
+                    state.HasResponses = true;
+                    if (owner != null && owner != state.Id || owner == null && state.InheritedContext) return;
+                    state.Events.Add(new TokenEvent { Time = stamp, Last = usage, ResponseId = response,
+                        Model = SafeLabel(Text(payload, "model"), 100) ?? state.Model });
+                }
                 else if (type == "event_msg" && Text(payload, "type") == "token_count")
                 {
                     Dictionary<string, object> info = Object(payload, "info");
                     if (info == null) return; // quota-only events are intentionally ignored.
-                    Counts total = ReadCounts(Object(info, "total_token_usage"));
-                    Counts last = ReadCounts(Object(info, "last_token_usage"));
+                    Counts total = ReadSnapshot(Object(info, "total_token_usage"), state);
+                    Counts last = ReadSnapshot(Object(info, "last_token_usage"), state);
                     if (total == null && last == null) return;
                     DateTimeOffset time;
                     if (!DateTimeOffset.TryParse(Text(value, "timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out time)) throw new FormatException();
-                    state.Events.Add(new TokenEvent { Time = time, Total = total, Last = last, Model = state.Model, InheritedContext = state.InheritedContext });
+                    state.Events.Add(new TokenEvent { Time = time, Total = total, Last = last,
+                        Continuation = state.Continuation && !state.HasSnapshot, Covered = state.HasResponses,
+                        Model = state.Model, InheritedContext = state.InheritedContext });
+                    state.HasSnapshot = true;
                     if (state.Model == "未知模型") state.Warnings.Add(MissingModelWarning);
                 }
             }
@@ -391,6 +514,15 @@ namespace CodexToolsHost.Usage
             catch (InvalidOperationException) { state.Warnings.Add("存在无法解析的统计事件，已跳过。"); }
             catch (FormatException) { state.Warnings.Add("存在非法 Token 计数或时间，已跳过。"); }
             catch (OverflowException) { state.Warnings.Add("存在超出范围的 Token 计数，已跳过。"); }
+        }
+        private static Counts ReadSnapshot(Dictionary<string, object> value, FileState state)
+        {
+            try { return ReadCounts(value); }
+            catch (FormatException)
+            {
+                if (!state.HasResponses) state.Warnings.Add("存在非法 Token 计数或时间，已跳过。");
+                return null;
+            }
         }
         private static Counts ReadCounts(Dictionary<string, object> value)
         {

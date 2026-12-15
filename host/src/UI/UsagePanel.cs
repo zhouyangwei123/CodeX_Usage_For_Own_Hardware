@@ -39,6 +39,9 @@ namespace CodexToolsHost.UI
         private readonly Label modelCoverage = new Label();
         private readonly ToolTip hints = new ToolTip();
         private readonly Button refresh;
+        private readonly ComboBox inputMode = new ComboBox();
+        private bool exportingNet;
+        internal event Action InputModeChanged;
         private UsageReport imported;
         private List<UsageRow> visibleRows = new List<UsageRow>();
         private UsageReport modelReport;
@@ -79,7 +82,27 @@ namespace CodexToolsHost.UI
             description.Dock = DockStyle.Fill; description.TextAlign = ContentAlignment.MiddleLeft;
             description.Margin = new Padding(0, 0, 0, 5);
             description.ForeColor = usePaperPalette ? PaperUiStyle.Muted : Color.FromArgb(98, 113, 132);
-            layout.Controls.Add(heading, 0, 0); layout.Controls.Add(description, 0, 1);
+            layout.Controls.Add(heading, 0, 0);
+            var modeBar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            inputMode.Name = "usageInputMode";
+            inputMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            inputMode.Dock = DockStyle.Right; inputMode.Width = 180;
+            inputMode.AccessibleName = "本机输入统计口径";
+            inputMode.Items.AddRange(new object[] { "未缓存输入＋输出", "完整输入＋输出" });
+            inputMode.SelectedIndex = config.ExcludeCachedInput ? 0 : 1;
+            service.ExcludeCachedInput = config.ExcludeCachedInput;
+            hints.SetToolTip(inputMode, "同步影响本机统计、浮窗和墨水屏。浮窗按最近 60 秒，额度卡 1H 为过去一小时的分钟均值。");
+            inputMode.SelectedIndexChanged += delegate {
+                config.ExcludeCachedInput = service.ExcludeCachedInput = inputMode.SelectedIndex == 0;
+                if (InputModeChanged != null) InputModeChanged();
+                RenderReport();
+                if (bridge == null) return;
+                try { config.Save(); }
+                catch (IOException) { status.Text = "统计口径保存失败"; }
+                catch (UnauthorizedAccessException) { status.Text = "统计口径保存失败"; }
+            };
+            modeBar.Controls.Add(description); modeBar.Controls.Add(inputMode);
+            layout.Controls.Add(modeBar, 0, 1);
             var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 4, 0, 4) };
             source.Name = "usageSource"; source.DropDownStyle = ComboBoxStyle.DropDownList; source.Width = 146;
             source.Margin = new Padding(0, 4, 8, 3);
@@ -175,7 +198,7 @@ namespace CodexToolsHost.UI
         private static Button UsageAction(string text, string name)
         {
             var button = new Button { Text = text, Name = name, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = new Padding(9, 3, 9, 3), Margin = new Padding(0, 0, 7, 3), FlatStyle = FlatStyle.Flat, BackColor = Color.White };
+                Padding = new Padding(6, 3, 6, 3), Margin = new Padding(0, 0, 5, 3), FlatStyle = FlatStyle.Flat, BackColor = Color.White };
             button.FlatAppearance.BorderColor = Color.FromArgb(205, 216, 229);
             return button;
         }
@@ -310,6 +333,7 @@ namespace CodexToolsHost.UI
         {
             if (IsDisposed || Disposing) return;
             bool accountView = source.SelectedIndex == 0;
+            inputMode.Visible = source.SelectedIndex == 1;
             heading.Text = accountView ? "账号用量" : source.SelectedIndex == 2 ? "导入用量" : "本机用量";
             description.Text = accountView ? "Codex 服务端统计 · Token"
                 : source.SelectedIndex == 2 ? "独立导入 · Token" : "本机 Codex 日志 · Token";
@@ -323,6 +347,10 @@ namespace CodexToolsHost.UI
             ((Label)summary.Tag).Text = "所选周期总计"; ((Label)inputSummary.Tag).Text = "输入 · 含缓存";
             ((Label)cacheSummary.Tag).Text = "缓存 · 输入子集"; ((Label)outputSummary.Tag).Text = "输出 · 含推理";
             UsageReport report = source.SelectedIndex == 2 && imported != null ? imported : service.Report;
+            exportingNet = report.ExcludesCache;
+            grid.Columns[2].HeaderText = exportingNet ? "未缓存输入" : "输入含缓存";
+            ((Label)inputSummary.Tag).Text = exportingNet ? "未缓存输入" : "输入 · 含缓存";
+            ((Label)cacheSummary.Tag).Text = exportingNet ? "缓存 · 单独列示" : "缓存 · 输入子集";
             bool aggregateImport = report.IsImported && report.PeriodKind != "daily";
             period.Enabled = !aggregateImport;
             IEnumerable<UsageRow> selected = aggregateImport ? report.Rows : SelectedPeriod(report);
@@ -333,6 +361,12 @@ namespace CodexToolsHost.UI
             else visibleRows = selected.GroupBy(x => new { x.Day, x.Model }).Select(x => UsageReport.Sum(x, "日汇总", x.Key.Model)).OrderByDescending(x => x.Day).ThenBy(x => x.Model).ToList();
             UsageRow total = UsageReport.Sum(visibleRows, "", "");
             bool ready = report.UpdatedAt != default(DateTimeOffset) && (report.ActivitySourceAvailable || report.IsImported);
+            if (!report.IsImported && ready)
+            {
+                decimal raw = (decimal)total.InputTokens + (exportingNet ? total.CachedInputTokens : 0);
+                description.Text = "本机 · 缓存命中 " + (raw == 0 ? "—" : (total.CachedInputTokens / raw).ToString("P1")) +
+                    " · 推理 " + CompactTokens(total.ReasoningOutputTokens) + " · 含缓存总量 " + CompactTokens(raw + total.OutputTokens);
+            }
             SetCount(summary, ready ? (decimal?)total.TotalTokens : null);
             SetCount(inputSummary, ready ? (decimal?)total.InputTokens : null);
             SetCount(cacheSummary, ready ? (decimal?)total.CachedInputTokens : null);
@@ -429,7 +463,7 @@ namespace CodexToolsHost.UI
                 modelsGrid.Rows[row].Cells[0].ToolTipText = model.Model;
                 modelsGrid.Rows[row].Cells[1].ToolTipText = ExactTokens(model.Count);
             }
-            string origin = report.IsImported ? "导入记录" : "本机日志";
+            string origin = report.IsImported ? "导入记录" : report.ExcludesCache ? "本机日志 · 扣除缓存" : "本机日志 · 含缓存";
             string lead = accountView ? "服务端提供账号汇总。模型占比来自本机可读日志。\r\n" : "";
             string range = !period.Enabled || period.SelectedIndex == 3 ? "全部" : period.Text;
             string detail = models.Count == 0 ? "暂无模型用量" : "合计 " + CompactTokens(total) + " Token";
@@ -497,7 +531,7 @@ namespace CodexToolsHost.UI
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 try {
                     string csv = source.SelectedIndex == 0 ? "来源,服务端日期,账号Token总数\r\n" + string.Join("\r\n", visibleAccountDays.Select(d => "整个账号," + d.Date.ToString("yyyy-MM-dd") + "," + d.Tokens.ToString(CultureInfo.InvariantCulture)).ToArray()) + "\r\n"
-                        : UsageReport.ToCsv(visibleRows, source.SelectedIndex == 2 ? "ccusage JSON 独立导入" : "本机 Codex");
+                        : UsageReport.ToCsv(visibleRows, source.SelectedIndex == 2 ? "ccusage JSON 独立导入" : "本机 Codex", exportingNet);
                     File.WriteAllText(dialog.FileName, csv, new UTF8Encoding(true)); status.Text = "已导出当前清单。";
                 }
                 catch (IOException) { status.Text = "导出失败，文件可能正在使用。"; }

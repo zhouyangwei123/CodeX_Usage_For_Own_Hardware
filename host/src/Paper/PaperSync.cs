@@ -83,6 +83,7 @@ namespace CodexToolsHost.Paper
                     EodCheckPeriodMs, EodCheckPeriodMs);
             }
             _timer = new Timer(_ => Observe(RefreshStatistics()), null, Timeout.Infinite, Timeout.Infinite);
+            _usage.Changed += OnUsageScanChanged;
             _bridge.PaperIdentified += OnIdentification;
             _bridge.Codex.Changed += OnQuotaChanged;
             if (_antigravity != null) _antigravity.Changed += QueueQuotaUpdate;
@@ -384,6 +385,22 @@ namespace CodexToolsHost.Paper
             if (IsCurrent(identity)) Observe(Task.Run(() => SendSlot(identity, slot)));
         }
 
+        private bool _waitingForIndex;
+        private void OnUsageScanChanged()
+        {
+            bool waiting = _usage.Report.FilesPending > 0;
+            if (_waitingForIndex && !waiting) QueueUsageUpdate();
+            _waitingForIndex = waiting;
+        }
+
+        internal void QueueUsageUpdate()
+        {
+            var identity = CurrentIdentity();
+            if (identity != null)
+                Observe(Task.Run(() => SendSlots(identity, SlotNumbers.Where(slot =>
+                    PaperSlots.UsesUsage(PaperSlots.Resolve(_config, slot))))));
+        }
+
         internal void QueueQrUpdate()
         {
             var identity = CurrentIdentity();
@@ -495,6 +512,7 @@ namespace CodexToolsHost.Paper
 
         public void Dispose()
         {
+            _usage.Changed -= OnUsageScanChanged;
             _bridge.PaperIdentified -= OnIdentification;
             _bridge.Codex.Changed -= OnQuotaChanged;
             if (_antigravity != null) _antigravity.Changed -= QueueQuotaUpdate;

@@ -5,12 +5,12 @@ using CodexToolsHost.Usage;
 
 namespace CodexToolsHost.Paper
 {
-    internal enum PaperSlotContent { QuotaDual, Heatmap70d, Heatmap24h, WeChatQr, EndOfDayReceipt, Note }
+    internal enum PaperSlotContent { QuotaDual, Heatmap70d, Heatmap24h, WeChatQr, EndOfDayReceipt, Note, TokenDetail }
 
     internal static class PaperSlots
     {
-        private static readonly string[] Ids = { "quota_dual", "heatmap_70d", "heatmap_24h", "wechat_qr", "eod_receipt", "note" };
-        private static readonly string[] Labels = { "双平台额度", "70 天热力图", "24 小时热力图", "微信二维码", "今日统计小票", "手动便签" };
+        private static readonly string[] Ids = { "quota_dual", "heatmap_70d", "heatmap_24h", "wechat_qr", "eod_receipt", "note", "token_detail" };
+        private static readonly string[] Labels = { "双平台额度", "70 天热力图", "24 小时热力图", "微信二维码", "今日统计小票", "手动便签", "Codex 用量明细" };
         private static readonly PaperSlotContent[] Defaults = { PaperSlotContent.QuotaDual, PaperSlotContent.Heatmap70d, PaperSlotContent.Note };
 
         internal const int Count = 3;
@@ -37,7 +37,7 @@ namespace CodexToolsHost.Paper
 
         internal static bool UsesUsage(PaperSlotContent content)
         {
-            return UsesQuota(content) || content == PaperSlotContent.Heatmap70d || content == PaperSlotContent.Heatmap24h;
+            return UsesQuota(content) || content == PaperSlotContent.TokenDetail || content == PaperSlotContent.Heatmap70d || content == PaperSlotContent.Heatmap24h;
         }
 
         internal static byte[] Render(PaperSlotContent content, QuotaSnapshot codex, AntigravityQuota antigravity,
@@ -49,6 +49,7 @@ namespace CodexToolsHost.Paper
                 case PaperSlotContent.QuotaDual: return PaperRender.QuotaDual(codex, antigravity, now, showReset, usage);
                 case PaperSlotContent.Heatmap70d: return PaperRender.Heatmap(usage, now);
                 case PaperSlotContent.Heatmap24h: return PaperRender.Heatmap(usage, now, "24h");
+                case PaperSlotContent.TokenDetail: return PaperRender.TokenDetail(usage, now);
                 case PaperSlotContent.WeChatQr: return PaperRender.WeChatQr(qrPhone, now);
                 case PaperSlotContent.EndOfDayReceipt:
                     return PaperRender.EndOfDayStartup(PaperRender.SummarizeDay(usage, codex, antigravity, now, signoff), "receipt");

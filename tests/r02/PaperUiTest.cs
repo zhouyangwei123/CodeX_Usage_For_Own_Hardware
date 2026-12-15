@@ -283,11 +283,16 @@ internal static class PaperUiTest
     private static void CheckStage2Controls(SettingsForm form, ComboBox pages, LocalUsageService usage, string profile, string output)
     {
         var slots = Enumerable.Range(0, 3).Select(slot => form.Controls.Find("paperSlot" + slot, true).OfType<ComboBox>().Single()).ToArray();
-        string[] choices = { "双平台额度", "70 天热力图", "24 小时热力图", "微信二维码", "今日统计小票", "手动便签" };
+        string[] choices = { "双平台额度", "70 天热力图", "24 小时热力图", "微信二维码", "今日统计小票", "手动便签", "Codex 用量明细" };
         if (slots.Any(slot => !slot.Visible || !slot.Items.Cast<string>().SequenceEqual(choices)) ||
             !slots.Select(slot => (string)slot.SelectedItem).SequenceEqual(new[] { choices[0], choices[1], choices[5] }))
-            throw new Exception("Configured slot controls must offer the six components and display their defaults");
+            throw new Exception("Configured slot controls must offer the seven components and display their defaults");
         var preview = form.Controls.Find("paperPreview", true).OfType<PictureBox>().Single();
+        slots[2].SelectedItem = "Codex 用量明细";
+        if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "token_detail")
+            throw new Exception("Missing token detail assignment");
+        using (Bitmap expected = PaperRender.Preview(PaperRender.TokenDetail(usage.Report, DateTimeOffset.Now)))
+            CheckPreviewPixels((Bitmap)preview.Image, expected);
         slots[2].SelectedItem = "24 小时热力图";
         if (pages.SelectedIndex != 2 || AppConfig.LoadR02(profile).PaperSlot2 != "heatmap_24h")
             throw new Exception("Changing Page 2 must select its preview and persist the assignment");

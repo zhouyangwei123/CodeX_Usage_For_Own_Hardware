@@ -97,8 +97,55 @@ namespace CodexToolsHost.Paper
                 decimal perMinute = ClosedBuckets(usage, now, out end).Sum(tokens => (decimal)tokens) / 60m;
                 rate = CompactUsage(perMinute, 1) + "/M";
             }
-            PaperPixelFont.DrawMedium("DAY " + day, StudioLeft, 82, page.Dot);
-            RightMediumText(page, "RATE " + rate, StudioRight, 82);
+            PaperPixelFont.DrawMedium((usage != null && usage.ExcludesCache ? "NET " : "DAY ") + day, StudioLeft, 82, page.Dot);
+            RightMediumText(page, "1H " + rate, StudioRight, 82);
+        }
+
+        public static byte[] TokenDetail(UsageReport report, DateTimeOffset now)
+        {
+            var page = new Canvas();
+            bool net = report != null && report.ExcludesCache;
+            bool ready = report != null && !report.IsImported && report.ActivitySourceAvailable &&
+                !report.ScanFailed && report.FilesPending == 0 && report.UpdatedAt != default(DateTimeOffset);
+            Capsule(page, "CODEX", 8, 7, 56, 19);
+            RightMediumText(page, Time(now, "MM/dd"), 192, 10);
+            StudioRule(page, 32);
+            if (!ready)
+            {
+                CenterMediumText(report != null && report.FilesPending > 0 ? "SCANNING" : "NO DATA", 100, 93, page.Dot);
+                return page.Bytes;
+            }
+
+            var day = UsageReport.Sum(report.Rows.Where(x => x.Day.Date == now.LocalDateTime.Date &&
+                x.LastActivity <= now), "", "");
+            decimal cache = day.CachedInputTokens;
+            decimal raw = day.InputTokens + (net ? cache : 0);
+            decimal hit = raw > 0 ? cache / raw : 0;
+            page.Number(DetailCount(day.TotalTokens), 8, 42, 127, 31);
+            RightMediumText(page, "DAY", 192, 40);
+            RightMediumText(page, net ? "NET" : "RAW", 192, 60);
+            DashedRule(page, 83);
+            PaperPixelFont.DrawMedium("IN", 8, 93, page.Dot);
+            PaperPixelFont.DrawMedium("OUT", 108, 93, page.Dot);
+            page.Vertical(99, 92, 128);
+            page.Number(DetailCount(day.InputTokens), 8, 111, 83, 18);
+            page.Number(DetailCount(day.OutputTokens), 108, 111, 83, 18);
+
+            PaperPixelFont.DrawMedium("CACHE", 8, 141, page.Dot);
+            RightMediumText(page, raw == 0 ? "--" : (hit * 100).ToString("0.0", Invariant) + "%", 192, 141);
+            Frame(page, 8, 159, 184, 9);
+            int filled = (int)Math.Round(180 * hit);
+            if (filled > 0) for (int y = 161; y <= 165; y++) page.Rule(10, 9 + filled, y);
+            PaperPixelFont.DrawMedium(net ? "RAW" : "NET", 8, 178, page.Dot);
+            RightMediumText(page, DetailCount(raw + day.OutputTokens - (net ? 0 : cache)), 192, 178);
+            return page.Bytes;
+        }
+
+        private static string DetailCount(decimal value)
+        {
+            int unit = 0;
+            while (value >= 999.995m && unit < CompactUnits.Length - 1) { value /= 1000; unit++; }
+            return value.ToString("0.##", Invariant) + CompactUnits[unit];
         }
 
         private static string CompactUsage(decimal value, int decimalPlaces)
