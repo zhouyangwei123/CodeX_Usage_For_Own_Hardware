@@ -498,8 +498,8 @@ internal static class PaperUiTest
             if (names[index] == "reader")
             {
                 var textSize = page.Controls.Find("readerTextSize", true).OfType<ComboBox>().Single();
-                if (textSize.Items.Count != 2 || textSize.SelectedIndex != 0 ||
-                    !textSize.Items[0].ToString().Contains("16") || !textSize.Items[1].ToString().Contains("18"))
+                if (textSize.Items.Count != 3 || textSize.SelectedIndex != 0 ||
+                    !textSize.Items[0].ToString().Contains("18") || !textSize.Items[1].ToString().Contains("20") || !textSize.Items[2].ToString().Contains("22"))
                     throw new Exception("Reader text sizes");
             }
             if (sections == null) CheckVisibleActions(form, output, names[index]);

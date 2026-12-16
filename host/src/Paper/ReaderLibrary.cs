@@ -11,7 +11,7 @@ namespace CodexToolsHost.Paper
     internal sealed class ReaderList
     {
         internal List<ReaderBook> Books=new List<ReaderBook>();
-        internal int CardCount, TextSize=16;
+        internal int CardCount, TextSize=18;
         internal uint Volume;
         internal bool CanResize;
         internal string Message;
@@ -71,8 +71,8 @@ namespace CodexToolsHost.Paper
                         uint volume=BitConverter.ToUInt32(state,62);
                         if(result.CardCount>0 && result.Volume!=volume)throw new IOException("TF 卡已更换，请刷新书架。");
                         result.Volume=volume;
-                        result.CanResize=board.SupportsBookSize;
-                        result.TextSize=(state[5]&4)!=0 && result.CanResize?18:16;
+                        result.CanResize=board.SupportsBookFlow;
+                        result.TextSize=result.CanResize?ReaderBook.SizeFrom(state):18;
                         result.Reading=(state[5]&1)!=0;
                         if(state[4]==6)break;
                         var h=state.Skip(6).Take(48).ToArray();
@@ -84,6 +84,7 @@ namespace CodexToolsHost.Paper
                         }
                         b.SetState(result.CardCount++,state);
                     }
+                    foreach(var item in result.Books)item.ApplySize(result.TextSize);
                     result.HasCard=true;
                     RequestInkStatus();
                 }catch(IOException e){result.Message=e.Message;}
@@ -93,11 +94,11 @@ namespace CodexToolsHost.Paper
         }
         internal void SetBookSize(uint volume,int pixels)
         {
-            if(pixels!=16 && pixels!=18)throw new ArgumentOutOfRangeException("pixels");
+            if(pixels!=18 && pixels!=20 && pixels!=22)throw new ArgumentOutOfRangeException("pixels");
             lock(_bookGate){
                 var board=_bridge.PaperIdentity;
                 VerifyReader(board);
-                if(!board.SupportsBookSize)throw new IOException("请将设备固件更新至 0.20 或更高版本。");
+                if(!board.SupportsBookFlow)throw new IOException("请将设备固件更新至 0.21 或更高版本。");
                 WaitDisplay(board,null);
                 var before=CurrentInk;
                 byte[] data=new byte[5];
@@ -146,6 +147,7 @@ namespace CodexToolsHost.Paper
                 _bookWriting=true;
                 try{
                     var board=_bridge.PaperIdentity;VerifyReader(board);
+                    if(book.Flow && !board.SupportsBookFlow)throw new IOException("请将设备固件更新至 0.21 后再同步。");
                     var state=ReadState(book);
                     uint volume=BitConverter.ToUInt32(state,62);
                     int slot=Math.Max(0,book.Slot);
@@ -157,16 +159,16 @@ namespace CodexToolsHost.Paper
                     }
                     WaitDisplay(board,null);
                     state=ReadState(book);book.SetState(slot,state);
-                    if(page<0)page=book.Page;
-                    if(page>=book.Pages)throw new IOException("选定页码不在本书中。");
-                    var payload=book.Header.Take(40).Concat(BitConverter.GetBytes(book.Sequence)).Concat(BitConverter.GetBytes(page+2)).ToArray();
+                    int position=page<0?book.Position:page;
+                    if(position<0 || position>=BitConverter.ToInt32(book.Header,44)-2)throw new IOException("选定位置不在本书中。");
+                    var payload=book.Header.Take(40).Concat(BitConverter.GetBytes(book.Sequence)).Concat(BitConverter.GetBytes(position+2)).ToArray();
                     var previous=CurrentInk;
                     _bridge.Paper.CardCommand(6,0,payload);
                     // When jumping inside an open book, the old page is already in
                     // reading mode. Wait for this command's revision to finish.
                     WaitDisplay(board,true,previous==null?-1:previous.Revision);
                     book.SetState(slot,ReadState(book));
-                    if(book.Page!=page)throw new IOException("页码已变化，请刷新。");
+                    if(book.Position!=position)throw new IOException("页码已变化，请刷新。");
                 }finally{_bookWriting=false;}
             }
         }

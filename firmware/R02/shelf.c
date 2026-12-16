@@ -7,7 +7,7 @@
 #include "fatfs/ff.h"
 #include <string.h>
 
-enum { BLOCK=4096, MAGIC=0x314b4245 };
+enum { BLOCK=4096, MAGIC=0x314b4245, FLOW=0x324b4245 };
 enum { OK, NO_CARD, IO, NO_FILE, FRAGMENT, NOT_READY, EMPTY, INVALID, BUSY, STALE, FULL };
 #define ROOT "R02BOOKS"
 #define MARKER ROOT "/READER.ID"
@@ -23,7 +23,7 @@ static Book book,target;
 static Save progress;
 static uint32_t written, filled, rolling, volume_id, generation;
 static uint8_t active[32],scratch[5120],block[BLOCK];
-static unsigned text_size = 16;
+static unsigned text_size = 18;
 unsigned shelf_text_size(void) { return text_size; }
 extern void book_disk_off(void);
 static uint32_t u32(const uint8_t *p){uint32_t x;memcpy(&x,p,4);return x;}
@@ -72,8 +72,9 @@ void shelf_close(void)
 void shelf_tick(void){if(mounted && !r02_sd_inserted())shelf_close();}
 static bool valid(const Book *b)
 {
-    return b->magic==MAGIC && b->blocks && b->blocks<=1048575u &&
-        b->nodes>2 && b->nodes<=b->blocks*512;
+    return b->blocks && b->blocks<=1048575u && b->nodes>2 &&
+        ((b->magic==MAGIC && b->nodes<=b->blocks*512) ||
+         (b->magic==FLOW && b->nodes<=b->blocks*2048u));
 }
 static unsigned mount(void)
 {
@@ -85,13 +86,14 @@ static unsigned mount(void)
     bool ok=f_size(&marker)==1536 && fetch(&marker,0,scratch,1536) && !memcmp(scratch,"R02LIB16",8);
     f_close(&marker);
     if(!ok){shelf_close();return NOT_READY;}
-    volume_id=u32(scratch+8);generation=0;text_size=16;memset(active,0,32);
+    volume_id=u32(scratch+8);generation=0;text_size=18;memset(active,0,32);
     for(unsigned i=1;i<=2;i++){
         const uint8_t *p=scratch+i*512;
         if(u32(p)>generation && u32(p+36)==r02_crc32(p,36)){
             generation=u32(p);memcpy(active,p+4,32);
             /* Keep the first 40 bytes compatible with the old marker. */
-            text_size=u32(p+40)==18 && u32(p+44)==r02_crc32(p,44) ? 18 : 16;
+            unsigned size=u32(p+40);
+            text_size=(size==20 || size==22) && u32(p+44)==r02_crc32(p,44) ? size : 18;
         }
     }
     return OK;
@@ -203,7 +205,7 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         if(op==9 && n==5)err=next_book(p[4]!=0,&b,&v);
         else if(op==0 && n==36)err=lookup(p+4,&b,&v);
         else {err=INVALID;goto done;}
-        out[5]=(busy?1u:0u) | (text_size==18?4u:0u);
+        out[5]=(busy?1u:0u) | ((text_size-16u)*2u);
         if(!err){
             memcpy(out+6,&b,48);memcpy(out+54,&v,8);
             if(!memcmp(active,b.key,32))out[5]|=2;
@@ -223,7 +225,7 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
     else if(busy)err=BUSY;
     else if(op==10 && n==9 && !uploading){
         if(u32(p+4)!=volume_id)err=STALE;
-        else if(p[8]!=16 && p[8]!=18)err=INVALID;
+        else if(p[8]!=18 && p[8]!=20 && p[8]!=22)err=INVALID;
         else {
             unsigned before=text_size;
             if(!remember(active,p[8]))err=IO;
@@ -264,7 +266,7 @@ done:
    Only glyphs needed by this title are present. The sorted Unicode index
    is kept in RAM and glyph bitmaps are fetched by sector on demand. */
 static uint8_t alphabet[30720];
-static uint32_t glyphs, font, directory;
+static uint32_t glyphs, font, directory, page_count, body_sector;
 static void dot(uint8_t *dst,unsigned x,unsigned y)
 {
     if(x<200 && y<200)dst[25*y+x/8]&=~(128u>>(x%8));
@@ -287,16 +289,25 @@ static void footer(uint8_t *dst,unsigned page,unsigned pages)
         x+=8;
     }
 }
-static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
+static bool prepare_text(const Book *b,unsigned page,bool dest)
 {
     uint32_t data=3,total=b->blocks*8u;
-    if(page<2 || page>=b->nodes || b->magic!=MAGIC)return false;
+    if(page<2 || page>=b->nodes)return false;
     if(!dest || !glyphs){
-        if(!load(data,1) || u32(scratch)!=MAGIC)return false;
+        if(!load(data,1) || u32(scratch)!=b->magic)return false;
         uint32_t count=u32(scratch+4),dict=u32(scratch+8);
         uint32_t f=u32(scratch+12),d=u32(scratch+16);
-        if(!count || count>10240 || !dict || dict>=total || f>=total || d>=total ||
-           dict+(count*3+511)/512>f || f+(count+15)/16>d || d+(b->nodes+61)/64>total)return false;
+        if(!count || count>10240 || !dict || dict>=total)return false;
+        if(b->magic==FLOW){
+            /* Three independent page directories, one UTF-16 stream. */
+            const uint8_t *slot=scratch+28+12*((text_size-18)/2);
+            f=u32(slot);d=u32(slot+4);page_count=u32(slot+8);body_sector=u32(scratch+12);
+            if(u32(scratch+24)!=b->nodes-2 || !page_count || page_count>b->nodes-2 ||
+               f>=total || d>=total || body_sector>=total ||
+               dict+(count*3+511)/512>f || f+(count+7)/8>d ||
+               d+(page_count+31)/32>body_sector || (b->nodes-2)>(total-body_sector)*256u)return false;
+        }else if(f>=total || d>=total || dict+(count*3+511)/512>f ||
+                 f+(count+15)/16>d || d+(b->nodes+61)/64>total)return false;
         if(dest){
             glyphs=0;
             for(unsigned off=0;off<count*3;off+=5120){
@@ -307,9 +318,15 @@ static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
             }
             glyphs=count;font=f;directory=d;
         }
-        if(!dest)return true;
     }
-    unsigned i=page-2;
+    return true;
+}
+
+static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
+{
+    if(!prepare_text(b,page,dest!=NULL))return false;
+    if(!dest)return true;
+    unsigned data=3, total=b->blocks*8u, i=page-2;
     if(!load(data+directory+i/64,1))return false;
     const uint8_t *entry=scratch+8*(i%64);
     uint32_t pos=u32(entry),n=u16(entry+4),crc=u16(entry+6);
@@ -320,7 +337,7 @@ static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
     memset(dest,255,R02_IMAGE_SIZE);
     /* 11 full-width or 22 half-width cells, 9 rows. Scale each
      * stored 16 px glyph about pixel centers, leaving the footer fixed. */
-    unsigned left=(200-11*text_size)/2,top=6-(text_size-16)/2;
+    unsigned left=1,top=5; /* Legacy books keep their original line breaks. */
     unsigned x=left,y=top,cache=UINT32_MAX;
     for(i=0;i<n;i+=2){
         unsigned code=u16(text+i);
@@ -333,17 +350,17 @@ static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
         if(lo==glyphs || u16(alphabet+2*lo)!=code)return false;
         unsigned width=alphabet[2*glyphs+lo];
         if(width!=8 && width!=16)return false;
-        width=width*text_size/16;
-        if(x+width>left+11*text_size || y>top+160)return false;
+        width=width*18/16;
+        if(x+width>left+11*18 || y>top+160)return false;
         if(cache!=lo/16){
             cache=lo/16;
             if(!load(data+font+cache,1))return false;
         }
         const uint8_t *g=scratch+(lo%16)*32;
-        for(unsigned r=0;r<text_size;r++){
-            unsigned sy=(2*r+1)*8/text_size;
+        for(unsigned r=0;r<18;r++){
+            unsigned sy=(2*r+1)*8/18;
             for(unsigned col=0;col<width;col++){
-                unsigned sx=(2*col+1)*8/text_size;
+                unsigned sx=(2*col+1)*8/18;
                 if(g[2*sy+sx/8]&(128u>>(sx%8)))dot(dest,x+col,y+r);
             }
         }
@@ -352,6 +369,79 @@ static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
     footer(dest,page-1,b->nodes-2);
     return true;
 }
+/* EBK2 bookmark = first visible UTF-16 offset + 2, independent of size.
+ * Each 16-byte page entry has a start, length, text CRC and eight row lengths. */
+static bool page_entry(unsigned i,uint8_t *entry)
+{
+    if(i>=page_count || !load(3+directory+i/32,1))return false;
+    memcpy(entry,scratch+16*(i%32),16);
+    return true;
+}
+
+static bool draw_flow(unsigned key,uint8_t *dest)
+{
+    if(!prepare_text(&book,progress.node,true))return false;
+    uint32_t anchor=progress.node-2,lo=0,hi=page_count;
+    uint8_t entry[16];
+    while(lo+1<hi){
+        unsigned mid=(lo+hi)/2;
+        if(!page_entry(mid,entry))return false;
+        if(u32(entry)<=anchor)lo=mid;else hi=mid;
+    }
+    if(!page_entry(lo,entry))return false;
+    if(key==1 && lo+1<page_count){
+        if(!page_entry(++lo,entry))return false;
+        anchor=u32(entry);
+    }else if(key==2){
+        /* The first back press reveals the hidden prefix after resizing. */
+        if(anchor==u32(entry) && lo && !page_entry(--lo,entry))return false;
+        anchor=u32(entry);
+    }
+    uint32_t start=u32(entry),n=u16(entry+4);
+    if(!n || n>192 || start>=book.nodes-2 || n>book.nodes-2-start ||
+        anchor<start || anchor-start>=n)return false;
+    uint8_t text[384];
+    if(!fetch(&current,(3+body_sector)*512+start*2,text,n*2) ||
+       (uint16_t)r02_crc32(text,n*2)!=u16(entry+6))return false;
+    memset(dest,255,R02_IMAGE_SIZE);
+    unsigned rows=17-text_size/2, pitch=text_size+(text_size==18?4:text_size==20?6:8);
+    unsigned left=text_size==22?12:10,top=(184-(rows-1)*pitch-text_size)/2;
+    unsigned at=0,y=top,cache=UINT32_MAX;
+    for(unsigned row=0;row<rows && at<n;row++){
+        unsigned end=at+entry[8+row],x=left;
+        if(end<=at || end>n)return false;
+        if(end<=anchor-start){at=end;continue;}
+        if(at<anchor-start)at=anchor-start;
+        for(;at<end;at++){
+            unsigned code=u16(text+2*at);
+            if(code==10)continue;
+            unsigned a=0,b=glyphs;
+            while(a<b){
+                unsigned m=(a+b)/2;
+                if(u16(alphabet+2*m)<code)a=m+1;else b=m;
+            }
+            if(a==glyphs || u16(alphabet+2*a)!=code)return false;
+            unsigned w=alphabet[2*glyphs+a];
+            if(w!=8 && w!=16)return false;
+            w=w*text_size/16;
+            if(x+w>200-left)return false;
+            if(cache!=a/8){
+                cache=a/8;
+                if(!load(3+font+cache,1))return false;
+            }
+            const uint8_t *g=scratch+64*(a%8);
+            unsigned bit=0;
+            for(unsigned r=0;r<text_size;r++)for(unsigned col=0;col<w;col++,bit++)
+                if(g[bit/8]&(128u>>(bit%8)))dot(dest,x+col,y+r);
+            x+=w;
+        }
+        y+=pitch;
+    }
+    if(at!=n)return false;
+    footer(dest,lo+1,page_count);
+    return record(anchor+2);
+}
+
 bool shelf_draw(unsigned key,uint8_t *pixels)
 {
     if(key==0){
@@ -362,6 +452,7 @@ bool shelf_draw(unsigned key,uint8_t *pixels)
         }
         glyphs=0;
     }else if(!mounted || !r02_sd_inserted())return false;
+    if(book.magic==FLOW)return draw_flow(key,pixels);
     unsigned page=progress.node;
     if(key==1 && page+1<book.nodes)page++;
     if(key==2 && page>2)page--;

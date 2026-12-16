@@ -35,7 +35,7 @@ namespace CodexToolsHost.UI
         private readonly Timer _timer=new Timer{Interval=1800};
         private ReaderList _library;
         private bool _busy,_changing,_edited,_connected,_ticking;
-        private int _scanRevision,_chapterStart=-1;
+        private int _scanRevision,_chapterStart=-1,_previewPosition;
         private const int WindowChapters=80;
         private ReaderBook Current{get{return _shelf.SelectedItem as ReaderBook;}}
         private static Button Btn(string name,string id)
@@ -67,7 +67,7 @@ namespace CodexToolsHost.UI
             var heading=LabelOf("电子书",true);heading.Font=PaperUiStyle.HeadingFont;
             var sizeLabel=LabelOf("正文字号",false);
             sizeLabel.Dock=DockStyle.None;sizeLabel.Size=new Size(74,36);sizeLabel.Margin=Padding.Empty;
-            _textSize.Items.AddRange(new object[]{"标准  16 px","较大  18 px"});
+            _textSize.Items.AddRange(new object[]{"标准  18 px","较大  20 px","大号  22 px"});
             _textSize.SelectedIndex=0;
             _textSize.SelectionChangeCommitted+=delegate{ChangeTextSize();};
             var actions=Row(sizeLabel,_textSize,_add,_reload);actions.Dock=DockStyle.Right;actions.Width=418;actions.Padding=new Padding(0,5,0,0);
@@ -113,7 +113,10 @@ namespace CodexToolsHost.UI
             body.Controls.Add(right,1,0);root.Controls.Add(body,0,1);
             root.Controls.Add(Row(OpenButton,_exit,_remove,_prepare,_eject),0,2);
             _status.Name="readerStatus";root.Controls.Add(_status,0,3);Controls.Add(root);
-            _prev.Click+=delegate{ShowPage((int)_number.Value-2,true);};
+            _prev.Click+=delegate{
+                int p=(int)_number.Value-1;
+                ShowPage(Current!=null && _previewPosition>Current.StartOf(p)?p:p-1,true);
+            };
             _next.Click+=delegate{ShowPage((int)_number.Value,true);};
             OpenButton.Click+=delegate{ReadHere();};_reload.Click+=delegate{Reload(null);};
             _add.Click+=delegate{
@@ -205,15 +208,17 @@ namespace CodexToolsHost.UI
             _chapters.SelectedIndex=lo-start+(start>0?1:0);
             _chapterNo.Value=lo+1;
         }
-        private void ShowPage(int p,bool edited)
+        private void ShowPage(int p,bool edited,int anchor=-1)
         {
             var b=Current;_edited=edited;
             if(_picture!=null){_picture.Dispose();_picture=null;}
             if(b!=null){
                 p=Math.Max(0,Math.Min(p,b.Pages-1));
-                _changing=true;_number.Value=p+1;
+                _previewPosition=anchor>=0?anchor:(!edited && p==b.Page?b.Position:b.StartOf(p));
+                _changing=true;_number.Maximum=b.Pages;_number.Value=p+1;
+                _total.Text="/ "+b.Pages+" 页";
                 ShowChapter(b,p);_changing=false;
-                if(b.PathOnPc!=null)try{_picture=PaperRender.Preview(PaperRender.SizedBookPage(b.Text(p),p,b.Pages,_textSize.SelectedIndex==1?18:16));}
+                if(b.PathOnPc!=null)try{_picture=PaperRender.Preview(b.Render(p,_previewPosition));}
                     catch(Exception){_status.Text="本地预览不可用，请检查缓存。";}
             }
             _preview.Invalidate();Busy(_busy,null);
@@ -222,20 +227,26 @@ namespace CodexToolsHost.UI
         {
             var list=_library;
             if(_busy || list==null || !list.CanResize || !list.HasCard)return;
-            int size=_textSize.SelectedIndex==1?18:16;
+            int size=18+2*_textSize.SelectedIndex;
             if(size==list.TextSize)return;
             Run(async delegate {
                 Busy(true,"正在保存正文字号…");
-                ShowPage((int)_number.Value-1,_edited);
+                int anchor=_previewPosition;
+                bool edited=_edited;
                 try{
                     await Task.Run(()=>_sync.SetBookSize(list.Volume,size));
                     if(IsDisposed)return;
                     list.TextSize=size;
+                    foreach(var book in list.Books)book.ApplySize(size);
+                    _shelf.Invalidate();_chapterStart=-1;
+                    if(Current!=null){
+                        if(!edited)anchor=Current.Position;
+                        ShowPage(Current.PageAt(anchor),edited,anchor);
+                    }
                     _status.Text="正文已设为 "+size+" px，设置已保存到 TF 卡。";
                 }catch{
                     if(!IsDisposed){
-                        _textSize.SelectedIndex=list.TextSize==18?1:0;
-                        ShowPage((int)_number.Value-1,_edited);
+                        _textSize.SelectedIndex=(list.TextSize-18)/2;
                     }
                     throw;
                 }
@@ -246,11 +257,11 @@ namespace CodexToolsHost.UI
             if(value)_busy=true;
             if(status!=null)_status.Text=status;
             var b=Current;bool available=!value && _sync!=null && _sync.CanReadBooks;
-            _textSize.Enabled=available && _library!=null && _library.HasCard && _library.CanResize;
+            _textSize.Enabled=available && _library!=null && _library.HasCard && _library.CanResize && (b==null || b.Flow);
             _add.Enabled=_reload.Enabled=!value && _sync!=null;
             _shelf.Enabled=!value;
             _chapterNo.Enabled=_chapters.Enabled=_number.Enabled=!value && b!=null;
-            _prev.Enabled=!value && b!=null && _number.Value>1;
+            _prev.Enabled=!value && b!=null && _previewPosition>0;
             _next.Enabled=!value && b!=null && _number.Value<b.Pages;
             OpenButton.Enabled=available && b!=null && _library!=null && _library.HasCard;
             OpenButton.Text=b!=null && b.Slot<0?"同步并阅读":_edited?"跳到此页":"继续阅读";
@@ -280,7 +291,7 @@ namespace CodexToolsHost.UI
             var result=await Task.Run(()=>_sync.Books());
             if(IsDisposed)return;
             _library=result;_connected=_sync.CanReadBooks;
-            _textSize.SelectedIndex=result.TextSize==18?1:0;
+            _textSize.SelectedIndex=(result.TextSize-18)/2;
             _changing=true;_shelf.BeginUpdate();
             try{
                 _shelf.Items.Clear();
@@ -291,7 +302,7 @@ namespace CodexToolsHost.UI
             _changing=false;SelectTitle();
             _summary.Text="书架  "+result.Books.Count+(result.HasCard?"    ·    TF 卡 "+result.CardCount+" 本":"");
             _status.Text=(_sync.Watch!=null&&_sync.Watch.Drive!=null?_sync.Watch.Message:null)??result.Message??
-                (result.HasCard && !result.CanResize?"升级至固件 0.20 后可设置正文字号。":"打开 TF 卡，复制小说后自动生成索引。");
+                (result.HasCard && !result.CanResize?"升级至固件 0.21 后可设置正文字号。":"打开 TF 卡，复制小说后自动生成索引。");
         }
         private void Reload(string key){Run(()=>LoadTitles(key));}
         internal void Import(string path){
@@ -305,7 +316,7 @@ namespace CodexToolsHost.UI
             });
         }
         private void ReadHere(){
-            var b=Current;int page=_edited?(int)_number.Value-1:-1;
+            var b=Current;int page=_edited?_previewPosition:-1;
             if(b!=null)Run(()=>Send(b,page));
         }
         private async Task Send(ReaderBook b,int page){
@@ -338,7 +349,7 @@ namespace CodexToolsHost.UI
                 int page=await Task.Run(()=>_sync.CurrentPage(b));
                 if(!IsDisposed && !_busy && Current==b){
                     _shelf.Invalidate();
-                    if(!_edited && page!=(int)_number.Value-1){
+                    if(!_edited && (page!=(int)_number.Value-1 || _previewPosition!=b.Position)){
                         ShowPage(page,false);_status.Text="已同步书签    第 "+(page+1)+" 页";
                     }
                 }

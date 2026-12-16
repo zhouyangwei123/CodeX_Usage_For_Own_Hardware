@@ -316,10 +316,15 @@ namespace CodexToolsHost.Paper
 
         public static uint Crc32(byte[] data)
         {
+            return Crc32(data, 0, data.Length);
+        }
+
+        internal static uint Crc32(byte[] data, int start, int count)
+        {
             uint crc = 0xffffffffu;
-            foreach (byte b in data)
+            for (int i = start; i < start + count; i++)
             {
-                crc ^= b;
+                crc ^= data[i];
                 for (int bit = 0; bit < 8; ++bit)
                     crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0u);
             }

@@ -13,6 +13,7 @@ namespace CodexToolsHost.Protocol
         public string Version { get; private set; }
         public byte PageProtocol { get; private set; }
         public bool SupportsReaderControl { get; private set; }
+        public bool SupportsBookFlow { get; private set; }
         public bool SupportsBookSize { get; private set; }
         public bool SupportsFileBooks { get; private set; }
         public bool SupportsBooks { get; private set; }
@@ -33,6 +34,7 @@ namespace CodexToolsHost.Protocol
                 Version = payload[0] + "." + payload[1],
                 PageProtocol = payload[5],
                 SupportsReaderControl = payload.Length >= 37 && (payload[36] & 4) != 0,
+                SupportsBookFlow = payload.Length>=37 && (payload[36]&128)!=0 && (payload[0]>0 || payload[1]>=21),
                 SupportsBookSize = payload.Length >= 37 && (payload[36] & 128) != 0,
                 SupportsFileBooks = payload.Length >= 37 && (payload[36] & 64) != 0,
                 SupportsBooks = payload.Length >= 37 && (payload[36] & 32) != 0,

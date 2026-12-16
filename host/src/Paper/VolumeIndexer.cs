@@ -10,7 +10,7 @@ namespace CodexToolsHost.Paper
 {
     // Windows owns the filesystem only while MSC is active. All source files
     // are read-only. Publish a fully written RBK by a same-directory rename.
-    internal sealed class VolumeIndexer
+    internal sealed partial class VolumeIndexer
     {
         internal const string Folder="R02BOOKS";
         internal const string Marker="READER.ID";
@@ -121,7 +121,7 @@ namespace CodexToolsHost.Paper
             if(!Normal(originals))throw new IOException("Books 文件夹不可用。");
             Directory.CreateDirectory(library);
             record=Path.Combine(library,"sources-"+id+".lst");
-            known.Clear();pending.Clear();skipped.Clear();imported=0;migrated=false;
+            known.Clear();pending.Clear();skipped.Clear();imported=0;migrated=false;legacyPresent=null;
             if(File.Exists(record)){
                 foreach(string row in File.ReadAllLines(record)){
                     var fields=row.Split('|');
@@ -206,15 +206,23 @@ namespace CodexToolsHost.Paper
         private void Index(FileInfo f,string token,string signature)
         {
             ReaderBook book;
+            Upgrade upgrade;
             using(var source=new FileStream(f.FullName,FileMode.Open,FileAccess.Read,FileShare.Read)){
                 if(!source.CanRead || source.Length!=f.Length)throw new IOException("文件还在写入。");
                 notify("正在生成索引 · "+f.Name);
                 book=ReaderBook.Import(f.FullName,library);
+                string previous;
+                bool indexed=known.TryGetValue(token,out previous) && signature=="flow1-"+previous;
+                upgrade=FindUpgrade(f.FullName,book,indexed);
             }
             f.Refresh();
             if(!f.Exists || signature!=Stamp(f))throw new IOException("正在等待文件复制完成。");
             Check();
             string dest=Path.Combine(books,book.CardFile);
+            if(upgrade!=null && upgrade.LocalOnly){
+                if(File.Exists(upgrade.Local) && Normal(upgrade.Local))Archive(upgrade.Local);
+                known[token]=signature;Commit();return;
+            }
             if(!File.Exists(dest)){
                 if(new DriveInfo(root).AvailableFreeSpace<book.Blocks*4096L+65536)
                     throw new IOException("此分区空间不足，请换卡或释放空间。");
@@ -223,7 +231,9 @@ namespace CodexToolsHost.Paper
                     Publish(dest,output=>{
                         byte[] h=Pad(book.Header);
                         Array.Copy(BitConverter.GetBytes(PaperClient.Crc32(book.Header)),0,h,48,4);
-                        output.Write(h,0,512);output.Write(new byte[1024],0,1024);
+                        output.Write(h,0,512);
+                        var bookmarks=upgrade==null?new byte[1024]:upgrade.Bookmarks;
+                        output.Write(bookmarks,0,bookmarks.Length);
                         byte[] buf=new byte[262144];int n;
                         while((n=input.Read(buf,0,buf.Length))>0){
                             output.Write(buf,0,n);
@@ -236,9 +246,10 @@ namespace CodexToolsHost.Paper
                 if(r.BaseStream.Length!=1536+book.Blocks*4096L || !r.ReadBytes(48).SequenceEqual(book.Header))
                     throw new IOException("卡上已有同名的异常索引，未覆盖。");
             }
+            if(upgrade!=null)FinishUpgrade(upgrade,book,dest);
             known[token]=signature;Commit();imported++;
         }
-        private static string Stamp(FileInfo f){return f.Length+"-"+f.LastWriteTimeUtc.Ticks;}
+        private static string Stamp(FileInfo f){return "flow1-"+f.Length+"-"+f.LastWriteTimeUtc.Ticks;}
         internal void Scan(string drive,bool force=false)
         {
             if(drive==null){mounted=null;root=null;id=null;Waiting=false;return;}

@@ -7,12 +7,12 @@ using System.Text;
 
 namespace CodexToolsHost.Paper
 {
-    internal sealed class ReaderBook
+    internal sealed partial class ReaderBook
     {
         internal const int Magic=0x314b4245;
         internal sealed class Chapter
         {
-            internal int Page;
+            internal int Page,Start;
             internal string Name;
             public override string ToString(){return Name;}
         }
@@ -39,7 +39,7 @@ namespace CodexToolsHost.Paper
             }
             return result;
         }
-        internal static ReaderBook Import(string file,string library)
+        internal static ReaderBook LegacyImport(string file,string library)
         {
             Directory.CreateDirectory(library);
             string job=Path.Combine(library,Guid.NewGuid().ToString("N"));
@@ -112,6 +112,7 @@ namespace CodexToolsHost.Paper
         }
         internal static ReaderBook Catalog(byte[] header,byte[] meta)
         {
+            if(header.Length==48 && BitConverter.ToInt32(header,0)==FlowMagic)return FlowCatalog(header,meta);
             if(meta.Length<32 || BitConverter.ToInt32(meta,0)!=Magic || BitConverter.ToInt32(header,0)!=Magic)
                 throw new InvalidDataException("书籍标识错误。");
             var b=new ReaderBook{Header=header,Pages=BitConverter.ToInt32(header,44)-2};
@@ -142,6 +143,7 @@ namespace CodexToolsHost.Paper
         }
         internal string Text(int page)
         {
+            if(Flow)return ReadText(page,StartOf(page));
             using(var r=new BinaryReader(File.OpenRead(PathOnPc))){
                 r.BaseStream.Position=64;
                 long offset=48+512L*r.ReadUInt32()+page*8L;
@@ -156,8 +158,10 @@ namespace CodexToolsHost.Paper
         internal void SetState(int slot,byte[] status)
         {
             if(status.Length!=66 || !Header.SequenceEqual(status.Skip(6).Take(48)))throw new IOException("卡上书籍已变化，请刷新。");
-            Slot=slot;IsCurrent=(status[5]&2)!=0;Sequence=BitConverter.ToUInt32(status,54);Page=BitConverter.ToInt32(status,58)-2;
-            if(Page<0 || Page>=Pages)throw new InvalidDataException("书签位置无效。");
+            Slot=slot;IsCurrent=(status[5]&2)!=0;Sequence=BitConverter.ToUInt32(status,54);
+            Position=BitConverter.ToInt32(status,58)-2;
+            if(Position<0 || Position>=BitConverter.ToInt32(Header,44)-2)throw new InvalidDataException("书签位置无效。");
+            ApplySize(Flow?SizeFrom(status):18);
         }
     }
 
@@ -232,6 +236,10 @@ namespace CodexToolsHost.Paper
                 }
                 top+=20;
             }
+            return FinishPage(dst,page,count);
+        }
+        private static byte[] FinishPage(Canvas dst,int page,int count)
+        {
             byte[,] digits={{62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{33,65,69,75,49},
                 {24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},{54,73,73,73,54},
                 {6,73,73,41,30},{32,16,8,4,2}};

@@ -190,12 +190,12 @@ static void shelf_test(void)
         msg[0]=0;memmove(msg+4,msg+8,32);shelf_request(msg,36,false);memmove(msg+8,msg+4,32);put32(msg+4,0x314b4245);assert(frame[4]==0 && frame[10]==33+s);
     }
     puts("PASS card double-title upload, unpublished partial package and readback");
-    assert(shelf_draw(0,image) && image[151]==247);
-    assert(shelf_draw(2,image) && image[151]==247);
-    assert(shelf_draw(1,image) && image[151]==251);
-    assert(shelf_draw(1,image) && image[151]==251);
-    shelf_close();assert(shelf_draw(0,image) && image[151]==251);
-    assert(shelf_draw(2,image) && image[151]==247);
+    assert(shelf_draw(0,image) && image[125]==191);
+    assert(shelf_draw(2,image) && image[125]==191);
+    assert(shelf_draw(1,image) && image[125]==223);
+    assert(shelf_draw(1,image) && image[125]==223);
+    shelf_close();assert(shelf_draw(0,image) && image[125]==223);
+    assert(shelf_draw(2,image) && image[125]==191);
     bool corrupt=false;
     for(uint32_t i=1061;i<mock_size;i++){
         uint8_t *sample=mock_sd+i*512;
@@ -204,28 +204,28 @@ static void shelf_test(void)
         }
     }
     assert(corrupt);
-    shelf_close();assert(shelf_draw(0,image) && image[151]==251);
+    shelf_close();assert(shelf_draw(0,image) && image[125]==223);
     assert(shelf_draw(2,image));
     uint8_t size_req[9]={10};
-    put32(size_req+4,422);size_req[8]=18;
-    shelf_request(size_req,9,false);assert(frame[4]==9 && shelf_text_size()==16);
-    put32(size_req+4,421);size_req[8]=15;
-    shelf_request(size_req,9,false);assert(frame[4]==7 && shelf_text_size()==16);
-    size_req[8]=18;
-    shelf_request(size_req,9,true);assert(frame[4]==8 && shelf_text_size()==16);
+    put32(size_req+4,422);size_req[8]=22;
+    shelf_request(size_req,9,false);assert(frame[4]==9 && shelf_text_size()==18);
+    put32(size_req+4,421);size_req[8]=16;
+    shelf_request(size_req,9,false);assert(frame[4]==7 && shelf_text_size()==18);
+    size_req[8]=22;
+    shelf_request(size_req,9,true);assert(frame[4]==8 && shelf_text_size()==18);
     r02_pages_init();r02_pages_set_online(true);
     uint8_t enter[]={7,1,0,0};
     r02_pages_message(MSG_INK_CTRL,enter,4);r02_pages_poll(1010,idle);
-    assert(shown_bitmap[151]==247);
+    assert(shown_bitmap[125]==191);
     unsigned old_full=fulls;
     r02_pages_message(MSG_SHELF,size_req,9);r02_pages_poll(1020,idle);
-    assert(shelf_text_size()==18 && fulls==old_full+1 && shown_bitmap[125]==191);
+    assert(shelf_text_size()==22 && fulls==old_full+1 && shown_bitmap[125]==191);
     r02_pages_message(MSG_SHELF,size_req,9);r02_pages_poll(1030,idle);
-    assert(frame[4]==0 && frame[5]==18 && !frame[6] && fulls==old_full+1);
-    shelf_close();assert(shelf_draw(0,image) && image[125]==191 && shelf_text_size()==18);
-    size_req[8]=16;
+    assert(frame[4]==0 && frame[5]==22 && !frame[6] && fulls==old_full+1);
+    shelf_close();assert(shelf_draw(0,image) && image[125]==191 && shelf_text_size()==22);
+    size_req[8]=18;
     shelf_request(size_req,9,false);shelf_close();
-    assert(shelf_draw(0,image) && image[151]==247 && shelf_text_size()==16);
+    assert(shelf_draw(0,image) && image[125]==191 && shelf_text_size()==18);
     puts("PASS same-page size redraw, offline persistence, unchanged no-op, invalid size, busy and changed-card guards");
     mock_removed=true;shelf_tick();assert(!shelf_draw(0,image));mock_removed=false;
     puts("PASS UTF16 glyphs, first/last page, bookmark restart, torn save and card removal");

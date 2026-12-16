@@ -39,20 +39,21 @@ internal sealed class CardTests:IDeviceLink
     static byte[] Press(int ms){var pixels=new byte[5000];card_press(ms,pixels);return pixels;}
     static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
     static object Field(object b,string name){return b.GetType().GetField(name,flags).GetValue(b);}
+    static int Start(object b,int page){return (int)Call(b,"StartOf",page);}
+    static int Page(object b,int pos){return (int)Call(b,"PageAt",pos);}
     static byte[] Render(object b,int page){
-        return (byte[])typeof(PaperRender).GetMethod("BookPage",flags|BindingFlags.Static).Invoke(null,
-            new object[]{Call(b,"Text",page),page,Field(b,"Pages")});
+        return (byte[])Call(b,"Render",page,Start(b,page));
     }
-    static byte[] Large(object b,int page){
-        return (byte[])typeof(PaperRender).GetMethod("SizedBookPage",flags|BindingFlags.Static).Invoke(null,
-            new object[]{Call(b,"Text",page),page,Field(b,"Pages"),18});
+    static byte[] At(object b,int pos){
+        return (byte[])Call(b,"Render",Page(b,pos),pos);
     }
     static void SetSize(PaperClient client,object book,byte size){
         var key=((byte[])Field(book,"Header")).Skip(4).Take(32).ToArray();
         var old=Cmd(client,0,0,key);
         var ack=Cmd(client,10,0,old.Skip(62).Concat(new byte[]{size}).ToArray());
         var now=Cmd(client,0,0,key);
-        Check(ack.Length==7 && ack[5]==size && ((now[5]&4)!=0)==(size==18),"size not confirmed");
+        Check(ack.Length==7 && ack[5]==size && 16+((now[5]>>2)&3)*2==size,"size not confirmed");
+        Call(book,"ApplySize",(int)size);
         Check(old.Skip(6).SequenceEqual(now.Skip(6)) && (old[5]&2)==(now[5]&2),"size changed book or bookmark");
     }
     static byte[] Cmd(PaperClient client,int op,int slot,byte[] payload=null){
@@ -62,15 +63,59 @@ internal sealed class CardTests:IDeviceLink
         var head=(byte[])Field(book,"Header");
         var query=Cmd(client,0,slot,head.Skip(4).Take(32).ToArray());
         Check(query[4]==0 && head.SequenceEqual(query.Skip(6).Take(48)),"lost title");
-        var data=head.Take(40).Concat(query.Skip(54).Take(4)).Concat(BitConverter.GetBytes(page+2)).ToArray();
+        var data=head.Take(40).Concat(query.Skip(54).Take(4)).Concat(BitConverter.GetBytes(Start(book,page)+2)).ToArray();
         Cmd(client,6,slot,data);
         Check(Frame().SequenceEqual(Render(book,page)),"firmware differs from preview after jump");
+    }
+    static void TestMigration(Type t,string folder,string source){
+        string dir=Path.Combine(folder,"migration"),cache=Path.Combine(folder,"old-cache");
+        string originals=Path.Combine(dir,"Books"),shelf=Path.Combine(dir,"R02BOOKS");
+        Directory.CreateDirectory(originals);
+        string file=Path.Combine(originals,"chapter.txt");
+        File.Copy(source,file);
+        var scan=New("VolumeIndexer",cache,new Action<string>(delegate{}));
+        Call(scan,"Scan",dir,true);
+        var built=Directory.GetFiles(shelf,"*.RBK").Single();
+        File.Move(built,built+".fixture");
+        var previous=t.GetMethod("LegacyImport",flags|BindingFlags.Static).Invoke(null,new object[]{file,cache});
+        byte[] old=File.ReadAllBytes((string)Field(previous,"PathOnPc"));
+        byte[] card=new byte[old.Length+1488];
+        Array.Copy(old,card,48);
+        Action<int,int> put=(at,value)=>Array.Copy(BitConverter.GetBytes(value),0,card,at,4);
+        put(48,(int)PaperClient.Crc32(old.Take(48).ToArray()));
+        Array.Copy(old,0,card,1024,40);put(1064,3);put(1068,3);
+        put(1072,(int)PaperClient.Crc32(card.Skip(1024).Take(48).ToArray()));
+        Array.Copy(old,48,card,1536,old.Length-48);
+        string fileOnCard=Path.Combine(shelf,(string)Get(previous,"CardFile"));
+        File.WriteAllBytes(fileOnCard,card);
+        string original=(string)Call(previous,"Text",1);
+        string ledger=Directory.GetFiles(cache,"*.lst").Single();
+        File.WriteAllText(ledger,File.ReadAllText(ledger).Replace("|flow1-","|"));
+        scan=New("VolumeIndexer",cache,new Action<string>(delegate{}));
+        Call(scan,"Scan",dir,true);
+        Check(File.Exists(fileOnCard+".v1") && File.ReadAllBytes(fileOnCard+".v1").SequenceEqual(card),"missing archive");
+        byte[] head=File.ReadAllBytes(Directory.GetFiles(shelf,"*.RBK").Single());
+        Check(BitConverter.ToUInt32(head,1064)==3,"lost bookmark generation");
+        int pos=BitConverter.ToInt32(head,1068)-2;
+        string fileOnPC=Path.Combine(cache,BitConverter.ToString(head,4,32).Replace("-","")+".book");
+        var book=t.GetMethod("Local",flags|BindingFlags.Static).Invoke(null,new object[]{fileOnPC});
+        foreach(int px in new[]{18,20,22}){
+            Call(book,"ApplySize",px);
+            string visible=(string)Call(book,"ReadText",Page(book,pos),pos);
+            Check(visible[0]==original[0],"migration misplaced the first character");
+        }
+        File.Move(built,built+".removed");
+        File.WriteAllText(ledger,File.ReadAllText(ledger).Replace("|flow1-","|"));
+        Call(New("VolumeIndexer",cache,new Action<string>(delegate{})),"Scan",dir,true);
+        Check(!File.Exists(built),"re-added a removed book");
+        Console.WriteLine("PASS legacy bookmark mapping, archived original, removed titles stay off card");
     }
     public static int Main(string[] args){
         try{
             var folder=Path.Combine(args[0],"电子书测试-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
             var t=typeof(PaperClient).Assembly.GetType("CodexToolsHost.Paper.ReaderBook");
+            TestMigration(t,folder,args[1]);
             var first=File.ReadAllText(args[1]);
             var gb=Path.Combine(folder,"中文编码.txt");
             File.WriteAllText(gb,first,Encoding.GetEncoding("GB18030"));
@@ -123,12 +168,19 @@ internal sealed class CardTests:IDeviceLink
                     card_start();
                     Check(Press(5100).SequenceEqual(Render(b,page)),"reopen after cold boot");
                     Check(Press(1700).SequenceEqual(Render(b,page-1)),"B previous after reboot");
-                    SetSize(client,b,18);card_start();
-                    Check(Press(5100).SequenceEqual(Large(b,page-1)),"large after reboot");
-                    Check(Press(80).SequenceEqual(Large(b,page)),"large chapter next");
-                    Check(Press(1200).SequenceEqual(Large(b,page-1)),"large previous");
-                    SetSize(client,b,16);card_start();
-                    Check(Press(5100).SequenceEqual(Render(b,page-1)),"standard after reboot");
+                    int anchor=Start(b,page-1);
+                    var original=(string)Call(b,"Text",page-1);
+                    int count=(int)Field(b,"Pages");
+                    foreach(byte px in new byte[]{20,22,18}){
+                        SetSize(client,b,px);card_start();
+                        Check(Press(5100).SequenceEqual(At(b,anchor)),"same first character after size change");
+                        int actual=Page(b,anchor);
+                        var shown=(string)Call(b,"ReadText",actual,anchor);
+                        Check(shown[0]==original[0] && shown.Split('\n').Length<=17-px/2,"bad anchor or row count");
+                        if(px>18)Check((int)Field(b,"Pages")>=count,"incorrect page count");
+                    }
+                    Check(Press(80).SequenceEqual(Render(b,page)),"chapter next after reflow");
+                    Check(Press(1200).SequenceEqual(Render(b,page-1)),"previous after reflow");
                     Console.WriteLine("PASS "+Path.GetExtension(path)+" import, matching firmware glyphs, bookmark, chapter, A/B boundaries");
                     i++;
                 }
@@ -178,10 +230,16 @@ internal sealed class CardTests:IDeviceLink
                 Select(client,0,longBook,pages-1);
                 card_start();Check(Press(5100).SequenceEqual(Render(longBook,pages-1)),"last page recovery");
                 Check(Press(1050).SequenceEqual(Render(longBook,pages-2)),"previous page near end");
-                SetSize(client,longBook,18);card_start();
-                Check(Press(5100).SequenceEqual(Large(longBook,pages-2)),"large page above 65535");
-                Check(Press(90).SequenceEqual(Large(longBook,pages-1)),"large final page mismatch");
-                Console.WriteLine("PASS both book sizes match preview across chapter and last-page changes without moving bookmarks");
+                int pinned=Start(longBook,pages-2);
+                SetSize(client,longBook,22);card_start();
+                Check(Press(5100).SequenceEqual(At(longBook,pinned)),"large page above 65535");
+                int last=(int)Field(longBook,"Pages")-1;
+                Select(client,0,longBook,last-1);
+                Check(Press(90).SequenceEqual(Render(longBook,last)),"large final page mismatch");
+                SetSize(client,longBook,20);
+                Select(client,0,longBook,65535);
+                Check(Press(90).SequenceEqual(Render(longBook,65536)),"20px page boundary");
+                Console.WriteLine("PASS three reflow sizes, same first character, preview pixels and long chapter jumps");
                 Console.WriteLine("PASS 13 books, 8000000 body characters, 10000 chapters, page 65536 boundary and cold boot at final page");
             }
             return 0;
