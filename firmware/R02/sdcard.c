@@ -1,4 +1,5 @@
 #include "sdcard.h"
+#include "sd_crc.h"
 #include "stm32g4xx_hal.h"
 
 #define SD_CS GPIO_PIN_4
@@ -194,17 +195,6 @@ static uint8_t run_command(uint8_t index, uint32_t arg, uint8_t *extra, unsigned
     return spi_fault ? 0xff : reply;
 }
 
-static uint16_t crc16(const uint8_t *data, unsigned size)
-{
-    uint16_t crc = 0;
-    while (size--) {
-        crc ^= (uint16_t)(*data++) << 8;
-        for (unsigned bit = 0; bit < 8; ++bit)
-            crc = (uint16_t)((crc << 1) ^ ((crc & 0x8000u) ? 0x1021u : 0));
-    }
-    return crc;
-}
-
 static bool receive_data(uint8_t *data, unsigned size)
 {
     uint8_t token;
@@ -216,7 +206,7 @@ static bool receive_data(uint8_t *data, unsigned size)
     if (token != 0xfe || !transfer(NULL, data, size)) return false;
     uint16_t crc = (uint16_t)exchange(0xff) << 8;
     crc |= exchange(0xff);
-    return !spi_fault && crc == crc16(data, size);
+    return !spi_fault && crc == r02_sd_crc16(data, size);
 }
 
 static uint64_t sector_count(const uint8_t *csd)
@@ -300,7 +290,7 @@ static bool send_data(const uint8_t *data)
     if (!ready(WRITE_TIMEOUT)) return false;
     exchange(0xfc);
     if (spi_fault || !transfer(data, NULL, R02_SECTOR_SIZE)) return false;
-    uint16_t crc = crc16(data, R02_SECTOR_SIZE);
+    uint16_t crc = r02_sd_crc16(data, R02_SECTOR_SIZE);
     exchange(crc >> 8);
     exchange(crc);
     uint32_t start = HAL_GetTick();

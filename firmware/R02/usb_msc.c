@@ -28,11 +28,17 @@ static struct {
     enum direction host;
     uint32_t generation, tag, residue, out_remaining, lba, last_progress;
     uint16_t blocks, size;
-    uint8_t result, recovery_cleared;
+    uint8_t result, recovery_cleared, prefetched_blocks;
+    bool second, prefetched;
     bool held, reset_required, out_halted, stop_requested, cbw_pending;
 } bot;
 
+/* The USB IRQ and the SPI DMA must never own the same payload. CBWs,
+ * small responses and VERIFY always start with the primary buffer. */
 static uint8_t buffer[CHUNK_BLOCKS * R02_SECTOR_SIZE];
+static uint8_t alternate[sizeof(buffer)];
+static uint8_t *chunk(bool second) { return second ? alternate : buffer; }
+
 static uint8_t verify_sector[R02_SECTOR_SIZE];
 static uint8_t csw[CSW_SIZE + 1]; /* The PMA driver reads 16-bit words. */
 
@@ -179,7 +185,7 @@ static void send_data(uint16_t size)
 {
     bot.size = size;
     bot.phase = DATA_IN;
-    if (!r02_msc_usb_send(buffer, size)) recovery();
+    if (!r02_msc_usb_send(chunk(bot.second), size)) recovery();
 }
 
 static void response(const uint8_t *data, unsigned size)
@@ -283,11 +289,11 @@ static void mode_sense(const uint8_t *cdb, bool wide)
 
 static unsigned chunk_blocks(void) { return smaller(bot.blocks, CHUNK_BLOCKS); }
 
-static void receive_chunk(void)
+static void receive_chunk(unsigned remaining)
 {
-    bot.size = (uint16_t)(chunk_blocks() * R02_SECTOR_SIZE);
+    bot.size = (uint16_t)(smaller(remaining, CHUNK_BLOCKS) * R02_SECTOR_SIZE);
     bot.phase = DATA_OUT;
-    if (!r02_msc_usb_receive(buffer, bot.size)) recovery();
+    if (!r02_msc_usb_receive(chunk(bot.second), bot.size)) recovery();
 }
 
 static void blocks_command(const uint8_t *cdb, enum operation work)
@@ -310,7 +316,7 @@ static void blocks_command(const uint8_t *cdb, enum operation work)
     }
     bot.work = work;
     r02_reader_activity();
-    if (dir == FROM_HOST) receive_chunk();
+    if (dir == FROM_HOST) receive_chunk(bot.blocks);
     else bot.phase = MEDIA;
 }
 
@@ -393,6 +399,7 @@ static void command(uint16_t length)
     bot.host = !bot.residue ? NO_DATA : buffer[12] & 0x80u ? TO_HOST : FROM_HOST;
     bot.out_remaining = bot.host == FROM_HOST ? bot.residue : 0;
     bot.work = NONE;
+    bot.second = bot.prefetched = false;
     bot.size = bot.blocks = 0;
     scsi(buffer + 15, buffer[14]);
 }
@@ -417,10 +424,23 @@ static void run_media(uint32_t saved, void (*idle)(void))
     enum operation work = bot.work;
     unsigned count = chunk_blocks(), done = 0;
     bool ok = true, mismatch = false;
+    bool prefetch = bot.phase == DATA_IN;
+    bool queued = work == WRITE && bot.blocks > count;
+    uint8_t *payload = chunk(prefetch ? !bot.second : bot.second);
+    if (queued) {
+        /* Accept the next OUT while committing this chunk. Only card-confirmed
+         * sectors reduce residue, even when the next OUT finishes first. */
+        bot.second = !bot.second;
+        receive_chunk(bot.blocks - count);
+        if (bot.phase == RECOVERY) {
+            r02_msc_usb_unlock(saved);
+            return;
+        }
+    }
     r02_msc_usb_unlock(saved);
     switch (work) {
-        case READ: case VERIFY: done = r02_sd_read(bot.lba, count, buffer); break;
-        case WRITE: done = r02_sd_write(bot.lba, count, buffer); break;
+        case READ: case VERIFY: done = r02_sd_read(bot.lba, count, payload); break;
+        case WRITE: done = r02_sd_write(bot.lba, count, payload); break;
         case COMPARE: done = compare_blocks(count, &mismatch); break;
         case SYNC: ok = r02_sd_sync(); break;
         case START: ok = r02_reader_start(idle); break;
@@ -440,9 +460,17 @@ static void run_media(uint32_t saved, void (*idle)(void))
         progress();
         if ((work == WRITE || work == COMPARE) && done)
             bot.residue -= done * R02_SECTOR_SIZE;
-        if (mismatch) {
+        if (prefetch) {
+            /* Defer even a short read until the previous IN completes. */
+            bot.prefetched = true;
+            bot.prefetched_blocks = (uint8_t)done;
+        } else if (mismatch) {
             fail(0x0e, 0x1d, 0);
         } else if (work >= READ && work <= COMPARE && done != count) {
+            if (queued) {
+                r02_msc_usb_pause_out();
+                events.out_done = false;
+            }
             if (!r02_sd_inserted()) fail(2, 0x3a, 0);
             else if (work == WRITE) fail(3, 0x0c, 2);
             else fail(3, 0x11, 0);
@@ -455,7 +483,7 @@ static void run_media(uint32_t saved, void (*idle)(void))
             bot.lba += count;
             if (work == READ) send_data((uint16_t)(done * R02_SECTOR_SIZE));
             else if (!bot.blocks) complete(PASSED);
-            else if (work != VERIFY) receive_chunk();
+            else if (work == COMPARE) receive_chunk(bot.blocks);
         } else {
             complete(PASSED);
         }
@@ -469,6 +497,7 @@ void r02_msc_poll(void (*idle)(void))
     if (bot.generation != events.generation) {
         bot.generation = events.generation;
         bot.out_halted = bot.reset_required = bot.cbw_pending = false;
+        bot.second = bot.prefetched = false;
         bot.recovery_cleared = 0;
         bot.phase = !events.configured ? OFF : events.reset ? RECOVERY : ARM;
         if (!events.reset) r02_reader_prevent(false);
@@ -509,14 +538,29 @@ void r02_msc_poll(void (*idle)(void))
         progress();
         if (bot.phase == DATA_IN) {
             bot.residue -= bot.size;
-            if (bot.work == READ && bot.blocks) bot.phase = MEDIA;
-            else complete(PASSED);
+            if (bot.work != READ || !bot.blocks) complete(PASSED);
+            else if (!bot.prefetched) bot.phase = MEDIA;
+            else {
+                unsigned count = chunk_blocks();
+                bot.prefetched = false;
+                if (bot.prefetched_blocks != count) {
+                    if (!r02_sd_inserted()) fail(2, 0x3a, 0);
+                    else fail(3, 0x11, 0);
+                } else {
+                    bot.second = !bot.second;
+                    bot.blocks -= count;
+                    bot.lba += count;
+                    send_data((uint16_t)(count * R02_SECTOR_SIZE));
+                }
+            }
         } else if (bot.phase == CSW) {
             if (bot.work >= READ && bot.work <= COMPARE) r02_reader_activity();
             if (bot.result == PHASE_ERROR) recovery();
             else bot.phase = ARM;
         }
     }
-    if (bot.phase == MEDIA) run_media(saved, idle);
+    if (bot.phase == MEDIA ||
+        (bot.phase == DATA_IN && bot.work == READ && bot.blocks && !bot.prefetched))
+        run_media(saved, idle);
     else r02_msc_usb_unlock(saved);
 }

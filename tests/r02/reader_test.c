@@ -2,6 +2,7 @@
 #include "paper.h"
 #include "reader.h"
 #include "usb_msc.h"
+#include "sd_crc.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +17,9 @@ static unsigned irq_lock, reads, writes, opens, syncs, draws, idle_calls;
 static bool inserted = true, powered, opening_fails, protect, in_halt, out_halt, reset_on_read;
 static bool in_callback, in_refresh, cbw_during_refresh;
 static r02_led_reader_mode led;
+static unsigned overlapped_reads, overlapped_writes;
+static bool short_read, early_out, short_write, reset_on_write;
+static void host_out(const uint8_t *bytes, unsigned size);
 
 static void put_le32(uint8_t *data, uint32_t value)
 {
@@ -123,6 +127,11 @@ unsigned r02_sd_read(uint32_t lba, unsigned blocks, uint8_t *out_data)
 {
     if (!transfer_ok(lba, blocks)) return 0;
     ++reads;
+    if (in) {
+        assert(in != out_data);
+        ++overlapped_reads;
+        if (short_read) return blocks - 1;
+    }
     if (reset_on_read) {
         reset_on_read = false;
         reset();
@@ -135,6 +144,13 @@ unsigned r02_sd_write(uint32_t lba, unsigned blocks, const uint8_t *in_data)
 {
     if (!transfer_ok(lba, blocks)) return 0;
     ++writes;
+    if (out) {
+        assert(out != in_data);
+        ++overlapped_writes;
+        if (early_out) host_out(data + CHUNK, out_size);
+        if (reset_on_write) reset();
+        if (short_write) return 0;
+    }
     memcpy(card + lba * R02_SECTOR_SIZE, in_data, blocks * R02_SECTOR_SIZE);
     return blocks;
 }
@@ -339,6 +355,7 @@ static void check_io_and_refresh(void)
     }
     status(0, 0);
     assert(reads == 3 && led == R02_LED_READER_IDLE);
+    assert(overlapped_reads == 2 && overlapped_writes == 2);
     assert(r02_reader_get_status()->read_bytes == sizeof(data));
     assert(r02_reader_get_status()->written_bytes == sizeof(data));
 
@@ -385,6 +402,94 @@ static void check_io_and_refresh(void)
     const uint8_t sync[10] = {0x35};
     nodata(sync, sizeof(sync), 0);
     assert(syncs == 1);
+}
+
+static void check_crc(void)
+{
+    assert(r02_sd_crc16((const uint8_t *)"123456789", 9) == 0x31c3);
+    uint16_t reference = 0;
+    uint32_t seed = 613;
+    for (unsigned i = 0; i < R02_SECTOR_SIZE; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        data[i] = (uint8_t)(seed >> 24);
+        reference ^= (uint16_t)data[i] << 8;
+        for (unsigned bit = 0; bit < 8; ++bit)
+            reference = (uint16_t)((reference << 1) ^ ((reference & 0x8000u) ? 0x1021u : 0));
+        assert(r02_sd_crc16(data, i + 1) == reference);
+    }
+}
+
+static void check_pipeline(void)
+{
+    const uint8_t read[] = {0x28, 0, 0, 0, 0, 0, 0, 0, 9, 0};
+    const uint8_t write[] = {0x2a, 0, 0, 0, 0, 0, 0, 0, 9, 0};
+    const uint8_t load[] = {0x1b, 0, 0, 0, 3, 0};
+    const unsigned bytes = CHUNK + R02_SECTOR_SIZE;
+
+    /* The short tail can arrive before the preceding write completes. */
+    early_out = true;
+    cbw(write, sizeof(write), bytes, false);
+    poll();
+    host_out(data, CHUNK);
+    poll();
+    assert(!in && !out && r02_msc_busy());
+    poll();
+    status(0, 0);
+    assert(!memcmp(card, data, bytes));
+
+    /* An error discards the queued OUT without reporting its bytes as written. */
+    short_write = true;
+    unsigned before = writes;
+    cbw(write, sizeof(write), bytes, false);
+    poll();
+    host_out(data, CHUNK);
+    poll();
+    assert(out_halt && !out);
+    status(1, bytes);
+    clear(R02_MSC_OUT);
+    sense(3, 0x0c, 2);
+    assert(writes == before + 1);
+    short_write = early_out = false;
+    nodata(load, sizeof(load), 0);
+
+    /* Do not stall the good data that is still being sent. */
+    cbw(read, sizeof(read), bytes, true);
+    poll();
+    short_read = true;
+    poll();
+    poll();
+    assert(in && in_size == CHUNK && !in_halt && !memcmp(in, data, CHUNK));
+    host_in(CHUNK);
+    assert(in_halt);
+    status(1, R02_SECTOR_SIZE);
+    sense(3, 0x11, 0);
+    short_read = false;
+    nodata(load, sizeof(load), 0);
+
+    cbw(read, sizeof(read), bytes, true);
+    poll();
+    reset_on_read = true;
+    poll();
+    assert(!in && !out && !reset_on_read);
+    clear(R02_MSC_IN);
+    clear(R02_MSC_OUT);
+    cbw(write, sizeof(write), bytes, false);
+    poll();
+    reset_on_write = true;
+    host_out(data, CHUNK);
+    poll();
+    reset_on_write = false;
+    assert(!in && !out);
+    clear(R02_MSC_OUT);
+    clear(R02_MSC_IN);
+
+    /* Even if IN completes before a prefetch poll, serve the tail once. */
+    cbw(read, sizeof(read), bytes, true);
+    poll();
+    host_in(CHUNK);
+    assert(in && !memcmp(in, data + CHUNK, R02_SECTOR_SIZE));
+    host_in(R02_SECTOR_SIZE);
+    status(0, 0);
 }
 
 static void check_media_and_reset(void)
@@ -492,6 +597,8 @@ int main(int argc, char **argv)
         assert(file && fwrite(preview, 1, sizeof(preview), file) == sizeof(preview));
         assert(fclose(file) == 0);
     }
+    check_crc();
+    check_pipeline();
     check_media_and_reset();
     r02_msc_configured(false);
     r02_reader_leave();
