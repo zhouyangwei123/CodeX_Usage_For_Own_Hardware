@@ -96,7 +96,7 @@ def main():
     """Parse an explicit compiler path and write the versioned package under artifacts."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm-bin", required=True, type=Path)
-    parser.add_argument("--version-minor", type=int, default=19, choices=range(1, 256), metavar="1..255")
+    parser.add_argument("--version-minor", type=int, default=20, choices=range(1, 256), metavar="1..255")
     args = parser.parse_args()
     out = ROOT / "artifacts/r02-firmware" / ("0." + str(args.version_minor))
     out.mkdir(parents=True, exist_ok=True)

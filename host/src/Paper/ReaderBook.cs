@@ -209,8 +209,29 @@ namespace CodexToolsHost.Paper
         }
         internal static byte[] BookPage(string text,int page,int count)
         {
-            var dst=new Canvas();int top=6;
-            foreach(string line in text.Split('\n')){dst.Text(line,12,top,bold:true);top+=20;}
+            return SizedBookPage(text,page,count,16);
+        }
+        internal static byte[] SizedBookPage(string text,int page,int count,int size)
+        {
+            if(size!=16 && size!=18)throw new ArgumentOutOfRangeException("size");
+            var dst=new Canvas();
+            int top=6-(size-16)/2, left=(200-11*size)/2;
+            foreach(string line in text.Split('\n')){
+                if(size==16)dst.Text(line,left,top,bold:true);
+                else {
+                    int pen=left;
+                    foreach(char c in line){
+                        byte[] glyph=ReaderGlyph(c);
+                        int width=ReaderWidth(c)*size/16;
+                        for(int y=0;y<size;y++)for(int col=0;col<width;col++){
+                            int sy=(2*y+1)*8/size, sx=(2*col+1)*8/size;
+                            if((glyph[2*sy+sx/8] & (128>>(sx%8)))!=0)dst.Dot(pen+col,top+y);
+                        }
+                        pen+=width;
+                    }
+                }
+                top+=20;
+            }
             byte[,] digits={{62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{33,65,69,75,49},
                 {24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},{54,73,73,73,54},
                 {6,73,73,41,30},{32,16,8,4,2}};

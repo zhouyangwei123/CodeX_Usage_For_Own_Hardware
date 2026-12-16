@@ -11,7 +11,7 @@
 #include <string.h>
 
 #ifndef R02_VERSION_MINOR
-#define R02_VERSION_MINOR 19u
+#define R02_VERSION_MINOR 20u
 #endif
 
 __attribute__((section(".image_header"), used))
@@ -141,7 +141,7 @@ static void send_info(void)
   info[7] = (uint8_t)(uptime >> 8);
   memcpy(info + 8, "B-EPAPER-R02", 12);
   usb_identity(info + 24);
-  info[36] = 127u; /* prior wire capabilities plus card text reader (bit 5) */
+  info[36] = 255u; /* Bit 7: adjustable book text size on card. */
   protocol_send(MSG_INFO, info, sizeof(info));
 }
 

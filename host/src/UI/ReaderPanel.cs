@@ -19,6 +19,8 @@ namespace CodexToolsHost.UI
         private readonly PaperSync _sync;
         private readonly ListBox _shelf=new ListBox{Name="readerShelf",IntegralHeight=false,DrawMode=DrawMode.OwnerDrawFixed,
             Dock=DockStyle.Fill,BorderStyle=BorderStyle.FixedSingle,BackColor=PaperUiStyle.Surface};
+        private readonly ComboBox _textSize=new ComboBox{Name="readerTextSize",AccessibleName="正文字号",
+            DropDownStyle=ComboBoxStyle.DropDownList,Width=116,Margin=new Padding(0,5,18,0)};
         private readonly ComboBox _chapters=new ComboBox{Name="readerChapters",DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
         private readonly NumericUpDown _chapterNo=new NumericUpDown{Name="readerChapterNumber",Minimum=1,Maximum=1,
             Width=82,TextAlign=HorizontalAlignment.Center,Anchor=AnchorStyles.Right|AnchorStyles.Top};
@@ -63,7 +65,12 @@ namespace CodexToolsHost.UI
             var root=Stack(56,0,44,31);
             var header=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
             var heading=LabelOf("电子书",true);heading.Font=PaperUiStyle.HeadingFont;
-            var actions=Row(_add,_reload);actions.Dock=DockStyle.Right;actions.Width=210;actions.Padding=new Padding(0,5,0,0);
+            var sizeLabel=LabelOf("正文字号",false);
+            sizeLabel.Dock=DockStyle.None;sizeLabel.Size=new Size(74,36);sizeLabel.Margin=Padding.Empty;
+            _textSize.Items.AddRange(new object[]{"标准  16 px","较大  18 px"});
+            _textSize.SelectedIndex=0;
+            _textSize.SelectionChangeCommitted+=delegate{ChangeTextSize();};
+            var actions=Row(sizeLabel,_textSize,_add,_reload);actions.Dock=DockStyle.Right;actions.Width=418;actions.Padding=new Padding(0,5,0,0);
             header.Controls.Add(heading);header.Controls.Add(actions);root.Controls.Add(header,0,0);
             var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,53));body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,47));
@@ -206,16 +213,40 @@ namespace CodexToolsHost.UI
                 p=Math.Max(0,Math.Min(p,b.Pages-1));
                 _changing=true;_number.Value=p+1;
                 ShowChapter(b,p);_changing=false;
-                if(b.PathOnPc!=null)try{_picture=PaperRender.Preview(PaperRender.BookPage(b.Text(p),p,b.Pages));}
+                if(b.PathOnPc!=null)try{_picture=PaperRender.Preview(PaperRender.SizedBookPage(b.Text(p),p,b.Pages,_textSize.SelectedIndex==1?18:16));}
                     catch(Exception){_status.Text="本地预览不可用，请检查缓存。";}
             }
             _preview.Invalidate();Busy(_busy,null);
+        }
+        private void ChangeTextSize()
+        {
+            var list=_library;
+            if(_busy || list==null || !list.CanResize || !list.HasCard)return;
+            int size=_textSize.SelectedIndex==1?18:16;
+            if(size==list.TextSize)return;
+            Run(async delegate {
+                Busy(true,"正在保存正文字号…");
+                ShowPage((int)_number.Value-1,_edited);
+                try{
+                    await Task.Run(()=>_sync.SetBookSize(list.Volume,size));
+                    if(IsDisposed)return;
+                    list.TextSize=size;
+                    _status.Text="正文已设为 "+size+" px，设置已保存到 TF 卡。";
+                }catch{
+                    if(!IsDisposed){
+                        _textSize.SelectedIndex=list.TextSize==18?1:0;
+                        ShowPage((int)_number.Value-1,_edited);
+                    }
+                    throw;
+                }
+            });
         }
         private void Busy(bool value,string status)
         {
             if(value)_busy=true;
             if(status!=null)_status.Text=status;
             var b=Current;bool available=!value && _sync!=null && _sync.CanReadBooks;
+            _textSize.Enabled=available && _library!=null && _library.HasCard && _library.CanResize;
             _add.Enabled=_reload.Enabled=!value && _sync!=null;
             _shelf.Enabled=!value;
             _chapterNo.Enabled=_chapters.Enabled=_number.Enabled=!value && b!=null;
@@ -249,6 +280,7 @@ namespace CodexToolsHost.UI
             var result=await Task.Run(()=>_sync.Books());
             if(IsDisposed)return;
             _library=result;_connected=_sync.CanReadBooks;
+            _textSize.SelectedIndex=result.TextSize==18?1:0;
             _changing=true;_shelf.BeginUpdate();
             try{
                 _shelf.Items.Clear();
@@ -258,7 +290,8 @@ namespace CodexToolsHost.UI
             if(item!=null)_shelf.SelectedItem=item;
             _changing=false;SelectTitle();
             _summary.Text="书架  "+result.Books.Count+(result.HasCard?"    ·    TF 卡 "+result.CardCount+" 本":"");
-            _status.Text=(_sync.Watch!=null&&_sync.Watch.Drive!=null?_sync.Watch.Message:null)??result.Message??"打开 TF 卡，复制小说后自动生成索引。";
+            _status.Text=(_sync.Watch!=null&&_sync.Watch.Drive!=null?_sync.Watch.Message:null)??result.Message??
+                (result.HasCard && !result.CanResize?"升级至固件 0.20 后可设置正文字号。":"打开 TF 卡，复制小说后自动生成索引。");
         }
         private void Reload(string key){Run(()=>LoadTitles(key));}
         internal void Import(string path){

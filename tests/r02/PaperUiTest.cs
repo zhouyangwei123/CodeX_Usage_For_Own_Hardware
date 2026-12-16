@@ -495,6 +495,13 @@ internal static class PaperUiTest
                 string key = index == 3 ? "servicesSections" : index == 4 ? "diagnosticsSections" : "usageDetails";
                 sections = page.Controls.Find(key, true).OfType<TabControl>().Single();
             }
+            if (names[index] == "reader")
+            {
+                var textSize = page.Controls.Find("readerTextSize", true).OfType<ComboBox>().Single();
+                if (textSize.Items.Count != 2 || textSize.SelectedIndex != 0 ||
+                    !textSize.Items[0].ToString().Contains("16") || !textSize.Items[1].ToString().Contains("18"))
+                    throw new Exception("Reader text sizes");
+            }
             if (sections == null) CheckVisibleActions(form, output, names[index]);
             else
             {

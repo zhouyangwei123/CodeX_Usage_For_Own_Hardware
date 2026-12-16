@@ -43,6 +43,18 @@ internal sealed class CardTests:IDeviceLink
         return (byte[])typeof(PaperRender).GetMethod("BookPage",flags|BindingFlags.Static).Invoke(null,
             new object[]{Call(b,"Text",page),page,Field(b,"Pages")});
     }
+    static byte[] Large(object b,int page){
+        return (byte[])typeof(PaperRender).GetMethod("SizedBookPage",flags|BindingFlags.Static).Invoke(null,
+            new object[]{Call(b,"Text",page),page,Field(b,"Pages"),18});
+    }
+    static void SetSize(PaperClient client,object book,byte size){
+        var key=((byte[])Field(book,"Header")).Skip(4).Take(32).ToArray();
+        var old=Cmd(client,0,0,key);
+        var ack=Cmd(client,10,0,old.Skip(62).Concat(new byte[]{size}).ToArray());
+        var now=Cmd(client,0,0,key);
+        Check(ack.Length==7 && ack[5]==size && ((now[5]&4)!=0)==(size==18),"size not confirmed");
+        Check(old.Skip(6).SequenceEqual(now.Skip(6)) && (old[5]&2)==(now[5]&2),"size changed book or bookmark");
+    }
     static byte[] Cmd(PaperClient client,int op,int slot,byte[] payload=null){
         return (byte[])Call(client,"CardCommand",op,slot,payload,0);
     }
@@ -111,6 +123,12 @@ internal sealed class CardTests:IDeviceLink
                     card_start();
                     Check(Press(5100).SequenceEqual(Render(b,page)),"reopen after cold boot");
                     Check(Press(1700).SequenceEqual(Render(b,page-1)),"B previous after reboot");
+                    SetSize(client,b,18);card_start();
+                    Check(Press(5100).SequenceEqual(Large(b,page-1)),"large after reboot");
+                    Check(Press(80).SequenceEqual(Large(b,page)),"large chapter next");
+                    Check(Press(1200).SequenceEqual(Large(b,page-1)),"large previous");
+                    SetSize(client,b,16);card_start();
+                    Check(Press(5100).SequenceEqual(Render(b,page-1)),"standard after reboot");
                     Console.WriteLine("PASS "+Path.GetExtension(path)+" import, matching firmware glyphs, bookmark, chapter, A/B boundaries");
                     i++;
                 }
@@ -160,6 +178,10 @@ internal sealed class CardTests:IDeviceLink
                 Select(client,0,longBook,pages-1);
                 card_start();Check(Press(5100).SequenceEqual(Render(longBook,pages-1)),"last page recovery");
                 Check(Press(1050).SequenceEqual(Render(longBook,pages-2)),"previous page near end");
+                SetSize(client,longBook,18);card_start();
+                Check(Press(5100).SequenceEqual(Large(longBook,pages-2)),"large page above 65535");
+                Check(Press(90).SequenceEqual(Large(longBook,pages-1)),"large final page mismatch");
+                Console.WriteLine("PASS both book sizes match preview across chapter and last-page changes without moving bookmarks");
                 Console.WriteLine("PASS 13 books, 8000000 body characters, 10000 chapters, page 65536 boundary and cold boot at final page");
             }
             return 0;

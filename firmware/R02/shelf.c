@@ -23,6 +23,8 @@ static Book book,target;
 static Save progress;
 static uint32_t written, filled, rolling, volume_id, generation;
 static uint8_t active[32],scratch[5120],block[BLOCK];
+static unsigned text_size = 16;
+unsigned shelf_text_size(void) { return text_size; }
 extern void book_disk_off(void);
 static uint32_t u32(const uint8_t *p){uint32_t x;memcpy(&x,p,4);return x;}
 static uint16_t u16(const uint8_t *p){return p[0]+256u*p[1];}
@@ -83,23 +85,27 @@ static unsigned mount(void)
     bool ok=f_size(&marker)==1536 && fetch(&marker,0,scratch,1536) && !memcmp(scratch,"R02LIB16",8);
     f_close(&marker);
     if(!ok){shelf_close();return NOT_READY;}
-    volume_id=u32(scratch+8);generation=0;memset(active,0,32);
+    volume_id=u32(scratch+8);generation=0;text_size=16;memset(active,0,32);
     for(unsigned i=1;i<=2;i++){
         const uint8_t *p=scratch+i*512;
         if(u32(p)>generation && u32(p+36)==r02_crc32(p,36)){
             generation=u32(p);memcpy(active,p+4,32);
+            /* Keep the first 40 bytes compatible with the old marker. */
+            text_size=u32(p+40)==18 && u32(p+44)==r02_crc32(p,44) ? 18 : 16;
         }
     }
     return OK;
 }
-static bool remember(const uint8_t *key)
+static bool remember(const uint8_t *key,unsigned size)
 {
-    if(!memcmp(active,key,32))return true;
+    if(!memcmp(active,key,32) && size==text_size)return true;
+    if(generation==UINT32_MAX)return false;
     if(f_open(&marker,MARKER,FA_READ|FA_WRITE)!=FR_OK)return false;
     memset(block,0,512);put(block,generation+1);memcpy(block+4,key,32);put(block+36,r02_crc32(block,36));
+    put(block+40,size);put(block+44,r02_crc32(block,44));
     bool ok=f_size(&marker)==1536 && store(&marker,512*(1+((generation+1)&1)),512);
     f_close(&marker);
-    if(ok){memcpy(active,key,32);generation++;}
+    if(ok){if(active!=key)memcpy(active,key,32);generation++;text_size=size;}
     return ok;
 }
 static unsigned inspect(FIL *file, Book *b,Save *v)
@@ -197,7 +203,7 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         if(op==9 && n==5)err=next_book(p[4]!=0,&b,&v);
         else if(op==0 && n==36)err=lookup(p+4,&b,&v);
         else {err=INVALID;goto done;}
-        out[5]=busy;
+        out[5]=(busy?1u:0u) | (text_size==18?4u:0u);
         if(!err){
             memcpy(out+6,&b,48);memcpy(out+54,&v,8);
             if(!memcmp(active,b.key,32))out[5]|=2;
@@ -215,6 +221,15 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         f_close(&other);
     }else if(op==5){abort_put();}
     else if(busy)err=BUSY;
+    else if(op==10 && n==9 && !uploading){
+        if(u32(p+4)!=volume_id)err=STALE;
+        else if(p[8]!=16 && p[8]!=18)err=INVALID;
+        else {
+            unsigned before=text_size;
+            if(!remember(active,p[8]))err=IO;
+            else {out[5]=(uint8_t)text_size;out[6]=before!=text_size;len=7;}
+        }
+    }
     else if(op==1 && n==52)err=begin_book(p+4);
     else if(op==2 && uploading && n>=9 && u32(p+4)==written*BLOCK+filled &&
         n-8<=BLOCK-filled && written<target.blocks){
@@ -238,7 +253,7 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         }else{
             unsigned page=u32(p+48);
             if(!open_book(b.key) || !validate_text(&book,page,NULL))err=INVALID;
-            else if(!record(page)||!remember(b.key))err=IO;
+            else if(!record(page)||!remember(b.key,text_size))err=IO;
             else requested=true;
         }
     }else err=INVALID;
@@ -303,10 +318,13 @@ static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
     uint8_t text[480];memcpy(text,scratch+pos%512,n);
     if((r02_crc32(text,n)&65535u)!=crc)return false;
     memset(dest,255,R02_IMAGE_SIZE);
-    unsigned x=12,y=6,cache=UINT32_MAX;
+    /* 11 full-width or 22 half-width cells, 9 rows. Scale each
+     * stored 16 px glyph about pixel centers, leaving the footer fixed. */
+    unsigned left=(200-11*text_size)/2,top=6-(text_size-16)/2;
+    unsigned x=left,y=top,cache=UINT32_MAX;
     for(i=0;i<n;i+=2){
         unsigned code=u16(text+i);
-        if(code==10){x=12;y+=20;continue;}
+        if(code==10){x=left;y+=20;continue;}
         unsigned lo=0,hi=glyphs;
         while(lo<hi){
             unsigned mid=lo+(hi-lo)/2;
@@ -314,14 +332,21 @@ static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
         }
         if(lo==glyphs || u16(alphabet+2*lo)!=code)return false;
         unsigned width=alphabet[2*glyphs+lo];
-        if((width!=8 && width!=16) || x+width>188 || y>166)return false;
+        if(width!=8 && width!=16)return false;
+        width=width*text_size/16;
+        if(x+width>left+11*text_size || y>top+160)return false;
         if(cache!=lo/16){
             cache=lo/16;
             if(!load(data+font+cache,1))return false;
         }
         const uint8_t *g=scratch+(lo%16)*32;
-        for(unsigned r=0;r<16;r++)for(unsigned col=0;col<width;col++)
-            if(g[2*r+col/8]&(128u>>(col%8)))dot(dest,x+col,y+r);
+        for(unsigned r=0;r<text_size;r++){
+            unsigned sy=(2*r+1)*8/text_size;
+            for(unsigned col=0;col<width;col++){
+                unsigned sx=(2*col+1)*8/text_size;
+                if(g[2*sy+sx/8]&(128u>>(sx%8)))dot(dest,x+col,y+r);
+            }
+        }
         x+=width;
     }
     footer(dest,page-1,b->nodes-2);

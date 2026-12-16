@@ -11,7 +11,9 @@ namespace CodexToolsHost.Paper
     internal sealed class ReaderList
     {
         internal List<ReaderBook> Books=new List<ReaderBook>();
-        internal int CardCount;
+        internal int CardCount, TextSize=16;
+        internal uint Volume;
+        internal bool CanResize;
         internal string Message;
         internal bool HasCard,Reading;
         internal ReaderBook Recent {get{return Books.Where(b=>b.Slot>=0).OrderByDescending(b=>b.IsCurrent).ThenByDescending(b=>b.Sequence).FirstOrDefault();}}
@@ -66,6 +68,11 @@ namespace CodexToolsHost.Paper
                     while(true){
                         VerifyReader(board);
                         var state=_bridge.Paper.CardCommand(9,0,new byte[]{(byte)(result.CardCount==0?1:0)});
+                        uint volume=BitConverter.ToUInt32(state,62);
+                        if(result.CardCount>0 && result.Volume!=volume)throw new IOException("TF 卡已更换，请刷新书架。");
+                        result.Volume=volume;
+                        result.CanResize=board.SupportsBookSize;
+                        result.TextSize=(state[5]&4)!=0 && result.CanResize?18:16;
                         result.Reading=(state[5]&1)!=0;
                         if(state[4]==6)break;
                         var h=state.Skip(6).Take(48).ToArray();
@@ -82,6 +89,25 @@ namespace CodexToolsHost.Paper
                 }catch(IOException e){result.Message=e.Message;}
                 catch(TimeoutException e){result.Message=e.Message;}
                 return result;
+            }
+        }
+        internal void SetBookSize(uint volume,int pixels)
+        {
+            if(pixels!=16 && pixels!=18)throw new ArgumentOutOfRangeException("pixels");
+            lock(_bookGate){
+                var board=_bridge.PaperIdentity;
+                VerifyReader(board);
+                if(!board.SupportsBookSize)throw new IOException("请将设备固件更新至 0.20 或更高版本。");
+                WaitDisplay(board,null);
+                var before=CurrentInk;
+                byte[] data=new byte[5];
+                Array.Copy(BitConverter.GetBytes(volume),data,4);
+                data[4]=(byte)pixels;
+                VerifyReader(board);
+                var reply=_bridge.Paper.CardCommand(10,0,data);
+                if(reply.Length!=7 || reply[5]!=pixels)throw new IOException("字号未确认，请刷新书架。");
+                if(reply[6]!=0 && before!=null && before.Playing)
+                    WaitDisplay(board,true,before.Revision);
             }
         }
         internal int CurrentPage(ReaderBook book)

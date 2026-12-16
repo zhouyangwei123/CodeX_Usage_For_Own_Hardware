@@ -1,6 +1,7 @@
 #ifndef R02_SHELF_H
 #define R02_SHELF_H
 #include "paper.h"
+unsigned shelf_text_size(void);
 void shelf_close(void);
 void shelf_tick(void);
 void shelf_request(const uint8_t *p,unsigned n,bool busy);

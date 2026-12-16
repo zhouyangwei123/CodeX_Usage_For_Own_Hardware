@@ -394,15 +394,21 @@ void r02_pages_message(uint8_t type, const uint8_t *bytes, uint8_t length)
     uint8_t result;
     uint16_t id = 0;
     switch (type) {
-        case MSG_SHELF:
+        case MSG_SHELF: {
+            unsigned prior_size=shelf_text_size();
             shelf_request(bytes,length,reader_mode || drawing || redraw ||
                 (length && bytes[0]!=0 && bytes[0]!=9 && normal_drawing) ||
-                (reading && length && bytes[0]!=6 && bytes[0]!=8));
+                (reading && length && bytes[0]!=6 && bytes[0]!=8 && bytes[0]!=10));
+            if(reading && length && bytes[0]==10 && prior_size!=shelf_text_size()){
+                /* Redraw the same page with clean pixels, without a key press. */
+                library_key=0;have_base=false;redraw=true;++revision;ink_status();
+            }
             if(shelf_take_open()){
                 if(!reading)switch_reading();
                 else {library_key=0;redraw=true;++revision;ink_status();}
             }
             return;
+        }
         case MSG_READER_ENTER: {
             /* Only explicit host commands can initiate CDC -> MSC. T is a
              * time-limited, media-isolated USB enumeration check. */
