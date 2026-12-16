@@ -38,7 +38,7 @@ namespace CodexToolsHost.Paper
                 return !_disposed && board!=null && board.SupportsReaderControl && _bridge.CanSyncPaper;
             }
         }
-        internal Task<string> OpenReaderAsync(){return BeginReaderAsync(false);}
+        internal Task<string> OpenReaderAsync(){return BeginReaderAsync(CanReadBooks);}
         internal async Task<string> BeginReaderAsync(bool prepare)
         {
             var board=_bridge.PaperIdentity;
@@ -46,7 +46,8 @@ namespace CodexToolsHost.Paper
                 throw new IOException("请连接支持上位机启动读卡器的 App 0.11 或更高版本。");
             await Task.Run(()=>_bridge.Paper.StartReader(()=>CanOpenReader &&
                 Object.ReferenceEquals(board,_bridge.PaperIdentity),prepare)).ConfigureAwait(false);
-            return "已请求切换读卡器。使用后先在 Windows 安全弹出，再按住侧键 2 秒退出。";
+            if(prepare && Watch!=null)Watch.Expect(false);
+            return "已请求切换读卡器。安全弹出后若未恢复，按住侧键 2 秒退出。";
         }
         internal bool SetInkMode(bool game)
         {

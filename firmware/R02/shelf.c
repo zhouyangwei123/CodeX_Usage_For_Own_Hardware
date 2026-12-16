@@ -1,275 +1,250 @@
-/* R02INK.BIN is a normal, PC-preallocated 32 MiB file. Never edit FAT,
- * directory or partition sectors. Only use a preallocated extent
- * after validating its name, size, allocation and the file marker. */
+/* One ordinary file per indexed title, with two independent bookmark sectors.
+ * Windows builds the files in MSC mode. CDC can add titles to the same folder.
+ * A title is always addressed by its content identity, never its list position. */
 #include "shelf.h"
 #include "sdcard.h"
 #include "protocol.h"
+#include "fatfs/ff.h"
 #include <string.h>
 
-enum { SECTORS=65536, SLOTS=8, STRIDE=8190, BLOCK=4096, LEGACY=0x334b4e49, MAGIC=0x314b4245 };
-enum { OK, NO_CARD, IO, NO_FILE, FRAGMENT, NOT_READY, EMPTY, INVALID, BUSY, STALE };
-typedef struct {
-    uint32_t magic;
-    uint8_t key[32];
-    uint32_t hash, blocks, nodes;
-} Book;
-typedef struct { uint32_t seq, node; } Save;
-_Static_assert(sizeof(Book)==48,"pack header");
-static uint8_t scratch[5120], block[BLOCK];
-static uint32_t first, capacity, volume_id, uploading, written, filled, rolling;
-static Book target, book;
+enum { BLOCK=4096, MAGIC=0x314b4245 };
+enum { OK, NO_CARD, IO, NO_FILE, FRAGMENT, NOT_READY, EMPTY, INVALID, BUSY, STALE, FULL };
+#define ROOT "R02BOOKS"
+#define MARKER ROOT "/READER.ID"
+typedef struct { uint32_t magic; uint8_t key[32]; uint32_t hash,blocks,nodes; } Book;
+typedef struct { uint32_t seq,node; } Save;
+_Static_assert(sizeof(Book)==48,"book header");
+static FATFS fs;
+static FIL current, other, marker, transfer;
+static DIR listing;
+static DWORD links[514];
+static bool mounted, requested, uploading, enumerating;
+static Book book,target;
 static Save progress;
-static unsigned slot;
-static bool requested;
-static uint32_t latest;
-static bool validate_text(unsigned s,const Book *b,unsigned page,uint8_t *dest);
-bool shelf_take_open(void){bool x=requested;requested=false;return x;}
-static bool frozen;
-static void noop(void){}
+static uint32_t written, filled, rolling, volume_id, generation;
+static uint8_t active[32],scratch[5120],block[BLOCK];
+extern void book_disk_off(void);
 static uint32_t u32(const uint8_t *p){uint32_t x;memcpy(&x,p,4);return x;}
 static uint16_t u16(const uint8_t *p){return p[0]+256u*p[1];}
 static void put(uint8_t *p,uint32_t x){memcpy(p,&x,4);}
-static bool read_at(uint32_t lba,unsigned n)
+static void name_for(char *path,const uint8_t *key)
 {
-    return n<=10 && lba<capacity && n<=capacity-lba && r02_sd_read(lba,n,scratch)==n;
+    const char digits[]="0123456789ABCDEF";
+    memcpy(path,ROOT "/",9);
+    for(unsigned i=0;i<12;i++){path[9+2*i]=digits[key[i]>>4];path[10+2*i]=digits[key[i]&15];}
+    memcpy(path+33,".RBK",5);
 }
-/* Map the validated FAT chain once. A Windows-created file can have more
- * than one extent even on a nearly empty volume. No allocation on the MCU. */
-static struct { uint32_t offset,lba; } spans[128];
-static unsigned runs;
-static bool file_io(uint32_t offset,unsigned n,uint8_t *p,bool write)
+static bool fetch(FIL *file,uint32_t at,uint8_t *p,unsigned n)
 {
-    if(!runs || !n || n>10 || offset>SECTORS-n)return false;
-    for(unsigned j=0;j<runs;j++){
-        uint32_t stop=j+1<runs?spans[j+1].offset:SECTORS;
-        if(offset>=stop)continue;
-        uint32_t lba=spans[j].lba+offset-spans[j].offset;
-        unsigned take=n<stop-offset?n:stop-offset;
-        if(lba>=capacity || take>capacity-lba)return false;
-        if((write?r02_sd_write(lba,take,p):r02_sd_read(lba,take,p))!=take)return false;
-        n-=take;if(!n)return true;
-        offset+=take;p+=take*512;
-    }
-    return false;
+    UINT got;
+    return (uint64_t)at+n<=f_size(file) && f_lseek(file,at)==FR_OK &&
+        f_read(file,p,n,&got)==FR_OK && got==n;
 }
-static bool load(uint32_t offset,unsigned n){return file_io(offset,n,scratch,false);}
-static bool marked(void)
+static bool load(unsigned sector,unsigned n)
 {
-    return first && r02_sd_inserted() && read_at(first,1) && !memcmp(scratch,"R02INK13",8) && u32(scratch+8)==volume_id;
+    return n<=10 && sector<=UINT32_MAX/512 && fetch(&current,sector*512,scratch,n*512);
+}
+static bool store(FIL *file,uint32_t at,unsigned n)
+{
+    UINT done;
+    return f_lseek(file,at)==FR_OK && f_tell(file)==at && f_write(file,block,n,&done)==FR_OK &&
+        done==n && f_sync(file)==FR_OK && fetch(file,at,scratch,n) && !memcmp(block,scratch,n);
+}
+bool shelf_take_open(void){bool x=requested;requested=false;return x;}
+static void abort_put(void)
+{
+    if(uploading)f_close(&transfer);
+    uploading=false;
 }
 void shelf_close(void)
 {
-    runs=first=uploading=0;
-    r02_sd_off();
+    if(mounted){
+        abort_put();
+        if(current.obj.fs)f_close(&current);
+        if(enumerating)f_closedir(&listing);
+        f_mount(NULL,"",0);
+    }
+    mounted=enumerating=requested=false;
+    book_disk_off();
 }
-void shelf_tick(void)
+void shelf_tick(void){if(mounted && !r02_sd_inserted())shelf_close();}
+static bool valid(const Book *b)
 {
-    if(first && !r02_sd_inserted())shelf_close();
-}
-/* Support MBR / superfloppy FAT32, FAT16 and contiguous exFAT files. */
-static unsigned locate(void)
-{
-    uint32_t start=0;
-    if(!read_at(0,1))return IO;
-    if(u16(scratch+11)!=512 && memcmp(scratch+3,"EXFAT   ",8)){
-        start=u32(scratch+454);
-        if(!start || !read_at(start,1))return NO_FILE;
-    }
-    uint32_t fat,root,heap,spc,dirs=0;
-    bool ex=!memcmp(scratch+3,"EXFAT   ",8);
-    if(ex){
-        if(scratch[108]!=9 || scratch[109]>16)return NO_FILE;
-        spc=1u<<scratch[109];heap=start+u32(scratch+88);fat=start+u32(scratch+80);
-        root=u32(scratch+96);
-    }else{
-        spc=scratch[13];dirs=(u16(scratch+17)+15)/16;
-        if(u16(scratch+11)!=512 || !spc || (spc&(spc-1)))return NO_FILE;
-        fat=start+u16(scratch+14);
-        heap=fat+scratch[16]*(dirs?u16(scratch+22):u32(scratch+36))+dirs;
-        root=dirs?2:u32(scratch+44);
-    }
-    if(fat<=start || heap<=fat || heap>=capacity || root<2 || root-2>=(capacity-heap)/spc)return NO_FILE;
-    uint32_t dir=dirs?heap-dirs:heap+(root-2)*spc;
-    uint32_t cl=0; bool contiguous=false, entry=false;
-    for(unsigned i=0;i<(dirs?dirs:1024);i++){
-        if(!dirs && i && i%spc==0){
-            if(fat+root/128>=heap || !read_at(fat+root/128,1))return IO;
-            root=u32(scratch+4*(root%128))&0x0fffffffu;
-            if(root<2 || root-2>=(capacity-heap)/spc)return NO_FILE;
-            dir=heap+(root-2)*spc;
-        }
-        if(!read_at(dir+(dirs?i:i%spc),1))return IO;
-        for(uint8_t *p=scratch;p<scratch+512;p+=32){
-            if(!*p)return NO_FILE;
-            if(ex){
-                if(*p==0xc1 && cl){
-                    unsigned k=0;
-                    while(k<10 && u16(p+2+2*k)==(unsigned)"R02INK.BIN"[k])k++;
-                    if(k==10)goto found;
-                }
-                cl=0;
-                if(entry && *p==0xc0 && p[3]==10 && u32(p+24)==SECTORS*512u &&
-                    !u32(p+28) && u32(p+8)==SECTORS*512u && !u32(p+12)){
-                    cl=u32(p+20); contiguous=(p[1]&2)!=0;
-                }
-                entry=*p==0x85 && !(p[4]&0x11);
-            }else if(!memcmp(p,"R02INK  BIN",11) && !(p[11]&0x19) && u32(p+28)==SECTORS*512u){
-                cl=u16(p+26);if(!dirs)cl|=(uint32_t)u16(p+20)<<16;
-                goto found;
-            }
-        }
-    }
-    return NO_FILE;
-found:
-    runs=0;
-    unsigned per=dirs?256:128, cached=0,prev=0;
-    for(unsigned off=0;off<SECTORS;off+=spc){
-        if(cl<2 || cl-2>=(capacity-heap)/spc || (!dirs && cl==root))return FRAGMENT;
-        uint32_t lba=heap+(cl-2)*spc;
-        if(!off || prev+1!=cl){
-            if(runs>=128)return FRAGMENT;
-            spans[runs].offset=off;spans[runs++].lba=lba;
-        }
-        if(!contiguous){
-            uint32_t page=fat+cl/per;
-            if(page>=heap || (cached!=page && !read_at(page,1)))return IO;
-            cached=page;
-            prev=cl;
-            cl=dirs?u16(scratch+2*(cl%per)):u32(scratch+4*(cl%per))&0x0fffffffu;
-            if(off+spc>=SECTORS && cl<(dirs?0xfff8u:0x0ffffff8u))return FRAGMENT;
-        }else{prev=cl;cl++;}
-    }
-    first=spans[0].lba;
-    if(!read_at(first,1) || memcmp(scratch,"R02INK13",8))return NOT_READY;
-    volume_id=u32(scratch+8);
-    return OK;
+    return b->magic==MAGIC && b->blocks && b->blocks<=1048575u &&
+        b->nodes>2 && b->nodes<=b->blocks*512;
 }
 static unsigned mount(void)
 {
-    if(first && marked())return OK;
-    shelf_close();
-    if(!r02_sd_inserted())return NO_CARD;
-    r02_sd_info info;
-    if(!r02_sd_open(&info,noop))return IO;
-    capacity=info.sectors>UINT32_MAX?UINT32_MAX:(uint32_t)info.sectors;
-    frozen=info.write_protected;
-    unsigned err=locate();
-    if(err)shelf_close();
-    return err;
-}
-static uint32_t base(unsigned s){return 1+s*STRIDE;}
-static bool valid(const Book *b)
-{
-    return b->magic==MAGIC && b->blocks>0 && b->blocks<=(STRIDE-3)/8 &&
-        b->nodes>2 && b->nodes<=65536 && b->nodes<=b->blocks*512;
-}
-static unsigned inspect(unsigned s,Book *b,Save *v)
-{
-    if(!load(base(s),3))return IO;
-    if(!u32(scratch))return EMPTY;
-    memcpy(b,scratch,sizeof(*b));
-    if(u32(scratch+48)!=r02_crc32(scratch,48))return INVALID;
-    if(b->magic==LEGACY){*v=(Save){0,0};return OK;}
-    if(!valid(b))return INVALID;
-    *v=(Save){0,2};
+    if(!r02_sd_inserted()){shelf_close();return NO_CARD;}
+    if(mounted)return OK;
+    if(f_mount(&fs,"",1)!=FR_OK){book_disk_off();return IO;}
+    mounted=true;
+    if(f_open(&marker,MARKER,FA_READ)!=FR_OK){shelf_close();return NO_FILE;}
+    bool ok=f_size(&marker)==1536 && fetch(&marker,0,scratch,1536) && !memcmp(scratch,"R02LIB16",8);
+    f_close(&marker);
+    if(!ok){shelf_close();return NOT_READY;}
+    volume_id=u32(scratch+8);generation=0;memset(active,0,32);
     for(unsigned i=1;i<=2;i++){
-        uint8_t *p=scratch+512*i;
-        Save x;memcpy(&x,p+40,8);
-        if(!memcmp(b,p,40) && u32(p+48)==r02_crc32(p,48) &&
-            x.seq>v->seq && x.node>=2 && x.node<b->nodes)*v=x;
+        const uint8_t *p=scratch+i*512;
+        if(u32(p)>generation && u32(p+36)==r02_crc32(p,36)){
+            generation=u32(p);memcpy(active,p+4,32);
+        }
     }
     return OK;
 }
-static bool store(unsigned s,unsigned sector,unsigned n)
+static bool remember(const uint8_t *key)
 {
-    uint32_t lba=base(s)+sector;
-    return !frozen && marked() && file_io(lba,n,block,true) && load(lba,n) &&
-           !memcmp(block,scratch,512*n);
+    if(!memcmp(active,key,32))return true;
+    if(f_open(&marker,MARKER,FA_READ|FA_WRITE)!=FR_OK)return false;
+    memset(block,0,512);put(block,generation+1);memcpy(block+4,key,32);put(block+36,r02_crc32(block,36));
+    bool ok=f_size(&marker)==1536 && store(&marker,512*(1+((generation+1)&1)),512);
+    f_close(&marker);
+    if(ok){memcpy(active,key,32);generation++;}
+    return ok;
 }
-static bool newest(void)
+static unsigned inspect(FIL *file, Book *b,Save *v)
 {
-    latest=0;
-    bool found=false;
-    for(unsigned i=0;i<SLOTS;i++){
-        Book b;Save v;
-        unsigned e=inspect(i,&b,&v);
-        if(e==IO)return false;
-        if(e || b.magic!=MAGIC || (found && v.seq<=latest))continue;
-        slot=i;book=b;progress=v;latest=v.seq;found=true;
+    if(!fetch(file,0,scratch,1536))return IO;
+    memcpy(b,scratch,48);
+    if(!valid(b)||u32(scratch+48)!=r02_crc32(scratch,48)||f_size(file)!=1536u+b->blocks*BLOCK)return INVALID;
+    *v=(Save){0,2};
+    for(unsigned i=1;i<=2;i++){
+        uint8_t *p=scratch+i*512;
+        Save x;memcpy(&x,p+40,8);
+        if(!memcmp(b,p,40) && u32(p+48)==r02_crc32(p,48) &&
+           x.seq>v->seq && x.node>=2 && x.node<b->nodes)*v=x;
     }
-    return found;
+    return OK;
 }
-static bool record(unsigned s,const Book *b,Save *v,unsigned node)
+static unsigned lookup(const uint8_t *key,Book *b,Save *v)
 {
-    if(node<2 || node>=b->nodes || v->seq==UINT32_MAX || uploading)return false;
-    /* Global order remembers the last opened title. Opposite parity
-       always leaves this book's previous valid bookmark untouched. */
-    if(latest>=UINT32_MAX-2)return false;
-    Save next={latest+1,node};
-    if(((next.seq^v->seq)&1)==0)next.seq++;
-    latest=next.seq;
-    memset(block,0,512);memcpy(block,b,40);memcpy(block+40,&next,8);
-    put(block+48,r02_crc32(block,48));
-    if(!store(s,1+(next.seq&1),1))return false;
-    *v=next;
+    char path[38];name_for(path,key);
+    FRESULT rc=f_open(&other,path,FA_READ);
+    if(rc==FR_NO_FILE)return EMPTY;
+    if(rc!=FR_OK)return IO;
+    unsigned e=inspect(&other,b,v);f_close(&other);
+    if(e==INVALID)return EMPTY;
+    return e?e:memcmp(b->key,key,32)?STALE:OK;
+}
+static unsigned next_book(bool start,Book *b,Save *v)
+{
+    if(start){
+        if(enumerating)f_closedir(&listing);
+        enumerating=f_opendir(&listing,ROOT)==FR_OK;
+    }
+    if(!enumerating)return EMPTY;
+    FILINFO info;
+    for(;;){
+        if(f_readdir(&listing,&info)!=FR_OK)return IO;
+        if(!info.fname[0]){f_closedir(&listing);enumerating=false;return EMPTY;}
+        if((info.fattrib&AM_DIR)||strlen(info.fname)!=28 || memcmp(info.fname+24,".RBK",4))continue;
+        char path[38]=ROOT "/";
+        memcpy(path+9,info.fname,29);
+        if(f_open(&other,path,FA_READ)!=FR_OK)continue;
+        unsigned e=inspect(&other,b,v);f_close(&other);
+        if(e)continue;
+        name_for(path,b->key);
+        if(!memcmp(path+9,info.fname,28))return OK;
+    }
+}
+static bool open_book(const uint8_t *key)
+{
+    char path[38];name_for(path,key);
+    if(current.obj.fs)f_close(&current);
+    if(f_open(&current,path,FA_READ|FA_WRITE)!=FR_OK)return false;
+    if(inspect(&current,&book,&progress) || memcmp(key,book.key,32))return false;
+    links[0]=sizeof(links)/sizeof(links[0]);
+    current.cltbl=links;
+    if(f_lseek(&current,CREATE_LINKMAP)!=FR_OK)current.cltbl=NULL;
     return true;
 }
-/* CDC 27/89: op, slot, tag16, argument. Ack once per 4 KiB. Header last. */
+static bool record(unsigned node)
+{
+    if(node==progress.node)return true;
+    if(node<2 || node>=book.nodes || progress.seq==UINT32_MAX || uploading)return false;
+    Save v={progress.seq+1,node};
+    memset(block,0,512);memcpy(block,&book,40);memcpy(block+40,&v,8);
+    put(block+48,r02_crc32(block,48));
+    if(!store(&current,512*(1+(v.seq&1)),512))return false;
+    progress=v;return true;
+}
+static bool validate_text(const Book *b,unsigned page,uint8_t *dest);
+static unsigned begin_book(const uint8_t *p)
+{
+    abort_put();
+    memcpy(&target,p,48);if(!valid(&target))return INVALID;
+    char path[38];name_for(path,target.key);
+    FRESULT e=f_open(&transfer,path,FA_READ|FA_WRITE|FA_CREATE_NEW);
+    if(e==FR_EXIST){
+        if(f_open(&transfer,path,FA_READ|FA_WRITE)!=FR_OK)return IO;
+        if(!fetch(&transfer,0,scratch,56)||memcmp(scratch,"R02DRAFT",8)||memcmp(scratch+8,&target,48)){
+            f_close(&transfer);return STALE;
+        }
+    }else if(e!=FR_OK)return IO;
+    memset(block,0,1536);memcpy(block,"R02DRAFT",8);memcpy(block+8,&target,48);
+    if(!store(&transfer,0,1536)){f_close(&transfer);return FULL;}
+    uploading=true;written=filled=rolling=0;return OK;
+}
 void shelf_request(const uint8_t *p,unsigned n,bool busy)
 {
     if(n<4)return;
-    uint8_t out[128]={0}; memcpy(out,p,4);
-    unsigned op=p[0],s=p[1],len=5;
+    uint8_t out[128]={0};memcpy(out,p,4);
+    unsigned op=p[0],len=5;
     Book b;Save v;
-    unsigned err=INVALID;
-    if(s>=SLOTS)goto done;
-    if(op==2){
-        if(!first || uploading!=s+1 || n<9 || u32(p+4)!=written*BLOCK+filled || n-8>BLOCK-filled ||
-            written>=target.blocks)goto done;
+    unsigned err=mount();
+    if(err)goto done;
+    if(op==0 || op==9){
+        if(op==9 && n==5)err=next_book(p[4]!=0,&b,&v);
+        else if(op==0 && n==36)err=lookup(p+4,&b,&v);
+        else {err=INVALID;goto done;}
+        out[5]=busy;
+        if(!err){
+            memcpy(out+6,&b,48);memcpy(out+54,&v,8);
+            if(!memcmp(active,b.key,32))out[5]|=2;
+        }
+        put(out+62,volume_id);len=66;
+    }else if(op==8 && n==40){
+        char path[38];name_for(path,p+4);
+        uint32_t off=u32(p+36);
+        if(off>33554432 || off%120 || f_open(&other,path,FA_READ)!=FR_OK){err=INVALID;goto done;}
+        err=inspect(&other,&b,&v);
+        if(!err){
+            if(memcmp(b.key,p+4,32) || !fetch(&other,1536+off,out+5,120))err=INVALID;
+            else len=125;
+        }
+        f_close(&other);
+    }else if(op==5){abort_put();}
+    else if(busy)err=BUSY;
+    else if(op==1 && n==52)err=begin_book(p+4);
+    else if(op==2 && uploading && n>=9 && u32(p+4)==written*BLOCK+filled &&
+        n-8<=BLOCK-filled && written<target.blocks){
         memcpy(block+filled,p+8,n-8);filled+=n-8;
         if(filled<BLOCK)return;
-        if(!store(s,3+written*8,8)){err=IO;uploading=0;goto done;}
-        rolling=(rolling<<1 | rolling>>31)^r02_crc32(block,BLOCK);
-        written++;filled=0;err=OK;goto done;
-    }
-    if((err=mount()))goto done;
-    err=inspect(s,&b,&v);
-    if(!op){
-        out[5]=busy;
-        if(!err){memcpy(out+6,&b,48);memcpy(out+54,&v,8);}
-        put(out+62,volume_id);len=66;
-    }else if(op==8 && n==8 && !err && b.magic==MAGIC){
-        unsigned off=u32(p+4);
-        if(off>b.blocks*BLOCK-120 || off%120 || off>262144)err=INVALID;
-        else if(!load(base(s)+3+off/512,1+((off%512)>392)))err=IO;
-        else {memcpy(out+5,scratch+off%512,120);len=125;}
-    }else if(busy)err=BUSY;
-    else if(op==1 && n==52 && err==EMPTY){
-        memcpy(&target,p+4,48);
-        if(!valid(&target)){err=INVALID;goto done;}
-        uploading=s+1;rolling=filled=written=0;err=OK;
-    }else if(op==3 && err==EMPTY && uploading==s+1 && written==target.blocks &&
-            !filled && rolling==target.hash){
+        if(!store(&transfer,1536+written*BLOCK,BLOCK)){err=FULL;abort_put();goto done;}
+        rolling=((rolling<<1)|(rolling>>31))^r02_crc32(block,BLOCK);
+        written++;filled=0;
+    }else if(op==3 && uploading && written==target.blocks && !filled && rolling==target.hash){
         memset(block,0,512);memcpy(block,&target,48);put(block+48,r02_crc32(block,48));
-        err=store(s,0,1)?OK:IO;
-        uploading=0;
-    }else if((op==6 || op==7) && n==52 && !err && b.magic==MAGIC){
-        if(memcmp(&b,p+4,40) || v.seq!=u32(p+44))err=STALE;
+        if(!store(&transfer,0,512))err=IO;
+        abort_put();
+    }else if((op==6 || op==7) && n==52 && !uploading){
+        err=lookup(p+8,&b,&v);
+        if(err)goto done;
+        if(memcmp(&b,p+4,40)||v.seq!=u32(p+44))err=STALE;
         else if(op==7){
-            if(u32(p+48)!=0x544C4544 || uploading)err=INVALID;
-            else { memset(block,0,512);if(!store(s,0,1))err=IO; }
+            char path[38];name_for(path,b.key);
+            if(current.obj.fs)f_close(&current);
+            if(u32(p+48)!=0x544c4544 || f_unlink(path)!=FR_OK)err=IO;
         }else{
             unsigned page=u32(p+48);
-            if(!newest() || !validate_text(s,&b,page,NULL))err=INVALID;
-            else if(!record(s,&b,&v,page))err=IO;
+            if(!open_book(b.key) || !validate_text(&book,page,NULL))err=INVALID;
+            else if(!record(page)||!remember(b.key))err=IO;
             else requested=true;
         }
-    }else if(op==5){uploading=0;err=OK;}
-    else err=INVALID;
+    }else err=INVALID;
 done:
     out[4]=err;protocol_send(MSG_SHELF_STATE,out,len);
 }
-
 /* Each page contains real UTF-16 text, not a 5000-byte raster.
    Only glyphs needed by this title are present. The sorted Unicode index
    is kept in RAM and glyph bitmaps are fetched by sector on demand. */
@@ -285,7 +260,7 @@ static void footer(uint8_t *dst,unsigned page,unsigned pages)
         {62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{33,65,69,75,49},
         {24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},
         {54,73,73,73,54},{6,73,73,41,30},{32,16,8,4,2}};
-    uint8_t seq[11];unsigned count=0;
+    uint8_t seq[21];unsigned count=0;
     do{seq[count++]=pages%10;pages/=10;}while(pages);
     seq[count++]=10;
     do{seq[count++]=page%10;page/=10;}while(page);
@@ -297,11 +272,11 @@ static void footer(uint8_t *dst,unsigned page,unsigned pages)
         x+=8;
     }
 }
-static bool validate_text(unsigned s,const Book *b,unsigned page,uint8_t *dest)
+static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
 {
-    uint32_t data=base(s)+3,total=b->blocks*8u;
+    uint32_t data=3,total=b->blocks*8u;
     if(page<2 || page>=b->nodes || b->magic!=MAGIC)return false;
-    if(!dest || !glyphs || s!=slot){
+    if(!dest || !glyphs){
         if(!load(data,1) || u32(scratch)!=MAGIC)return false;
         uint32_t count=u32(scratch+4),dict=u32(scratch+8);
         uint32_t f=u32(scratch+12),d=u32(scratch+16);
@@ -355,12 +330,16 @@ static bool validate_text(unsigned s,const Book *b,unsigned page,uint8_t *dest)
 bool shelf_draw(unsigned key,uint8_t *pixels)
 {
     if(key==0){
-        if(uploading || mount() || !newest())return false;
+        if(uploading || mount())return false;
+        if(!generation || !open_book(active)){
+            Book b;Save v;
+            if(next_book(true,&b,&v)||!open_book(b.key))return false;
+        }
         glyphs=0;
-    }else if(!marked())return false;
+    }else if(!mounted || !r02_sd_inserted())return false;
     unsigned page=progress.node;
     if(key==1 && page+1<book.nodes)page++;
     if(key==2 && page>2)page--;
-    if(!validate_text(slot,&book,page,pixels))return false;
-    return page==progress.node || record(slot,&book,&progress,page);
+    if(!validate_text(&book,page,pixels))return false;
+    return record(page);
 }

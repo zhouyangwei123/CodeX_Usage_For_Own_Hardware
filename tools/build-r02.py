@@ -55,6 +55,7 @@ def build(arm, minor, out):
             HAL / "Inc", HAL / "Inc/Legacy", USB / "Core/Inc", USB / "Class/CDC/Inc",
             FW / "USB_Device/App", FW / "USB_Device/Target")),
         *sorted(path.relative_to(ROOT) for path in (ROOT / "firmware/R02").glob("*.c")),
+        "firmware/R02/fatfs/ff.c",
         *(core / name for name in ("system_stm32g4xx.c", "protocol.c", "firmware_update.c", "syscalls.c")),
         *(FW / "USB_Device/App" / name for name in ("usb_device.c", "usbd_cdc_if.c", "usbd_desc.c")),
         FW / "USB_Device/Target/usbd_conf.c",
@@ -95,7 +96,7 @@ def main():
     """Parse an explicit compiler path and write the versioned package under artifacts."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm-bin", required=True, type=Path)
-    parser.add_argument("--version-minor", type=int, default=15, choices=range(1, 256), metavar="1..255")
+    parser.add_argument("--version-minor", type=int, default=16, choices=range(1, 256), metavar="1..255")
     args = parser.parse_args()
     out = ROOT / "artifacts/r02-firmware" / ("0." + str(args.version_minor))
     out.mkdir(parents=True, exist_ok=True)

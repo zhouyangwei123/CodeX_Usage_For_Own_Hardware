@@ -20,8 +20,8 @@ namespace CodexToolsHost.Paper
         }
         internal string Title, Format;
         internal readonly List<Part> Parts=new List<Part>();
-        private int size, expanded;
-        private const int Max=32*1024*1024;
+        private long size, expanded;
+        private const int Max=256*1024*1024;
         private static readonly Regex Heading=new Regex(
             @"^(?:第[零〇一二两三四五六七八九十百千万亿廿卅壹贰叁肆伍陆柒捌玖拾0-9０-９\s]{1,18}[章节回卷部篇集幕话场]|卷[一二三四五六七八九十0-9]+|序言|楔子|序章|引子|前言|尾声|终章|后记|番外|(?:chapter|part|book)\s+[a-z0-9]+(?:\b|[.:])|prologue\b|epilogue\b)",RegexOptions.IgnoreCase);
         private static string Clean(string s)
@@ -32,8 +32,8 @@ namespace CodexToolsHost.Paper
         {
             value=Clean(value);
             if(value.Length==0)return;
-            if(Parts.Count>=8192 || (size+=value.Length)>2100000)
-                throw new InvalidDataException("正文或章节数量超过单册容量，请分卷导入。");
+            if((size+=value.Length)>Max)
+                throw new InvalidDataException("解码后文本超出解析内存预算。");
             if(heading || (value.Length<70 && Heading.IsMatch(value))){
                 separate=true;part=value;
             }
@@ -173,10 +173,10 @@ namespace CodexToolsHost.Paper
         private void Epub(string file)
         {
             using(var zip=ZipFile.OpenRead(file)){
-                if(zip.Entries.Count>20000)throw new InvalidDataException("EPUB 项目过多。");
+                if(zip.Entries.Count>500000)throw new InvalidDataException("EPUB 项目过多。");
                 Func<string,string> read=path=>{
                     var f=zip.GetEntry(path);
-                    if(f==null || f.Length>Max || (expanded+=(int)f.Length)>64*1024*1024)
+                    if(f==null || f.Length>Max || (expanded+=(int)f.Length)>512L*1024*1024)
                         throw new InvalidDataException("EPUB 缺少正文文件或解压后过大。");
                     using(var stream=f.Open())using(var m=new MemoryStream()){
                         byte[] chunk=new byte[16384];int n;
@@ -233,10 +233,25 @@ namespace CodexToolsHost.Paper
         internal static BookSource Read(string path)
         {
             var f=new FileInfo(path);
-            if(f.Length<1 || f.Length>96*1024*1024)throw new InvalidDataException("请选择 96 MiB 以内的非空电子书。");
+            if(f.Length<1 || f.Length>512L*1024*1024)throw new InvalidDataException("请选择 512 MiB 以内的非空电子书。");
             var b=new BookSource{Title=Path.GetFileNameWithoutExtension(path),Format=f.Extension.TrimStart('.').ToUpperInvariant()};
             switch(b.Format){
-                case "TXT":b.Plain(Decode(File.ReadAllBytes(path)));break;
+                case "TXT":
+                    for(int attempt=0;attempt<2;attempt++){
+                        try{
+                            Encoding enc=attempt==0?(Encoding)new UTF8Encoding(false,true):
+                                Encoding.GetEncoding("GB18030",EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);
+                            using(var input=new StreamReader(path,enc,true,65536)){
+                                string line;
+                                while((line=input.ReadLine())!=null)b.Append(line,"",false,false);
+                            }
+                            break;
+                        }catch(DecoderFallbackException){
+                            if(attempt!=0)throw;
+                            b.Parts.Clear();b.size=0;
+                        }
+                    }
+                    break;
                 case "EPUB":b.Epub(path);break;
                 case "MOBI":b.Mobi(File.ReadAllBytes(path));break;
                 default:throw new InvalidDataException("请选择 EPUB、TXT 或 MOBI。");
@@ -244,7 +259,7 @@ namespace CodexToolsHost.Paper
             // Some MOBI generators add a second, plain-text TOC. Repeated
             // headings without body text are not additional book chapters.
             var names=new HashSet<string>(b.Parts.Where(x=>x.Text.Length>x.Name.Length+5).Select(x=>x.Name));
-            b.Parts.RemoveAll(x=>names.Contains(x.Name) && x.Text.ToString().Trim()==x.Name);
+            b.Parts.RemoveAll(x=>x.Text.Length<=x.Name.Length+2 && names.Contains(x.Name) && x.Text.ToString().Trim()==x.Name);
             b.Title=Clean(b.Title);
             if(b.Title.Length>100)b.Title=b.Title.Substring(0,100);
             if(b.Parts.Count==0)throw new InvalidDataException("没有可读正文，请检查是否为纯图片或加密电子书。");

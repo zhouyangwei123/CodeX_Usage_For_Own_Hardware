@@ -2,7 +2,7 @@ param([string]$FirmwareDirectory, [switch]$FirmwareOnly)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $FirmwareOnly) {
-    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.15' }
+    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.16' }
     $FirmwareDirectory = (Resolve-Path -LiteralPath $FirmwareDirectory).Path
 }
 $out = Join-Path $repo 'artifacts\r02-tests'
@@ -14,7 +14,7 @@ $paper = Join-Path $repo 'firmware\R02'
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 image profile compilation failed' }
 & "$out\image-profile.exe"
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 image profile failed' }
-& gcc -std=c11 -Wextra -Wall -Werror "-I$inc" "-I$paper" "$PSScriptRoot\pages_test.c" "$paper\pages.c" "$paper\shelf.c" "$PSScriptRoot\mock_sd.c" "$paper\ink.c" "$paper\led.c" -o "$out\firmware-pages.exe"
+& gcc -std=c11 -Wextra -Wall -Werror "-I$inc" "-I$paper" "$PSScriptRoot\pages_test.c" "$paper\pages.c" "$paper\shelf.c" "$paper\fs_port.c" "$paper\fatfs\ff.c" "$PSScriptRoot\mock_sd.c" "$paper\ink.c" "$paper\led.c" -o "$out\firmware-pages.exe"
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware page tests compilation failed' }
 $bootBitmap = Join-Path $out 'firmware-startup-default.bin'
 $qrBitmap = Join-Path $out 'firmware-static-qr.bin'
@@ -30,7 +30,7 @@ if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware reader tests failed' }
 & python "$PSScriptRoot\raster_preview.py" $qrBitmap $readerBitmap
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware preview export failed' }
 
-$journalSources = @("$PSScriptRoot\flash_journal_test.c", "$paper\memo.c", "$paper\pages.c", "$paper\shelf.c", "$PSScriptRoot\mock_sd.c", "$paper\ink.c", "$paper\led.c")
+$journalSources = @("$PSScriptRoot\flash_journal_test.c", "$paper\memo.c", "$paper\pages.c", "$paper\shelf.c", "$paper\fs_port.c", "$paper\fatfs\ff.c", "$PSScriptRoot\mock_sd.c", "$paper\ink.c", "$paper\led.c")
 & gcc -std=c11 -Wextra -Wall -Werror "-I$PSScriptRoot\native_flash" "-I$inc" "-I$paper" $journalSources -o "$out\firmware-journal.exe"
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 flash journal tests compilation failed' }
 & "$out\firmware-journal.exe"

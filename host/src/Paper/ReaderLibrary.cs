@@ -11,10 +11,10 @@ namespace CodexToolsHost.Paper
     internal sealed class ReaderList
     {
         internal List<ReaderBook> Books=new List<ReaderBook>();
-        internal int Free,Reserved;
+        internal int CardCount;
         internal string Message;
         internal bool HasCard,Reading;
-        internal ReaderBook Recent {get{return Books.Where(b=>b.Slot>=0).OrderByDescending(b=>b.Sequence).FirstOrDefault();}}
+        internal ReaderBook Recent {get{return Books.Where(b=>b.Slot>=0).OrderByDescending(b=>b.IsCurrent).ThenByDescending(b=>b.Sequence).FirstOrDefault();}}
     }
     public sealed partial class PaperSync
     {
@@ -23,26 +23,26 @@ namespace CodexToolsHost.Paper
         internal bool BookWriting {get{return _bookWriting;}}
         internal R02DeviceInfo BookDevice {get{return _bridge.PaperIdentity;}}
         internal bool CanReadBooks {
-            get {var board=_bridge.PaperIdentity;return !_disposed && board!=null && board.SupportsBooks && _bridge.CanSyncPaper;}
+            get {var board=_bridge.PaperIdentity;return !_disposed && board!=null && board.SupportsFileBooks && _bridge.CanSyncPaper;}
         }
         private string LibraryPath {get{return Path.Combine(Path.GetDirectoryName(_config.ConfigPath),"reader");}}
         internal ReaderBook ImportBook(string path){lock(_bookGate)return ReaderBook.Import(path,LibraryPath);}
         private void VerifyReader(R02DeviceInfo board)
         {
-            if(board==null || board!=_bridge.PaperIdentity || !CanReadBooks)throw new IOException("请连接 R0.2 电子书固件 0.15 或更高版本。");
+            if(board==null || board!=_bridge.PaperIdentity || !CanReadBooks)throw new IOException("请连接 R0.2 电子书固件 0.16 或更高版本。");
         }
-        private byte[] ReadSlot(int i){return _bridge.Paper.CardCommand(0,i);}
+        private byte[] ReadState(ReaderBook book){return _bridge.Paper.CardCommand(0,0,book.Digest);}
         private ReaderBook RemoteCatalog(int slot,byte[] h)
         {
             using(var buf=new MemoryStream()){
                 int len=32;
                 while(buf.Length<len){
-                    byte[] part=_bridge.Paper.CardCommand(8,slot,BitConverter.GetBytes((int)buf.Length));
+                    byte[] part=_bridge.Paper.CardCommand(8,0,h.Skip(4).Take(32).Concat(BitConverter.GetBytes((int)buf.Length)).ToArray());
                     if(part.Length!=125)throw new IOException("目录传输中断。");
                     buf.Write(part,5,120);
                     if(buf.Length==120){
                         len=BitConverter.ToInt32(part,25);
-                        if(len<32 || len>250000)throw new InvalidDataException("目录长度异常。");
+                        if(len<32 || len>33554432)throw new InvalidDataException("目录长度异常。");
                     }
                 }
                 return ReaderBook.Catalog(h,buf.ToArray());
@@ -59,17 +59,23 @@ namespace CodexToolsHost.Paper
                     }
                 }
                 var board=_bridge.PaperIdentity;
-                if(!CanReadBooks){result.Message="电脑书架 · 连接 App 0.15 后可同步";return result;}
+                if(!CanReadBooks){result.Message="电脑书架 · 连接 App 0.16 后可同步";return result;}
                 try{
-                    for(int i=0;i<8;i++){
-                        VerifyReader(board);var state=ReadSlot(i);
-                        result.Reading=state[5]!=0;
-                        if(state[4]==6){result.Free++;continue;}
-                        if(BitConverter.ToInt32(state,6)!=ReaderBook.Magic){result.Reserved++;continue;}
+                    var all=result.Books.ToDictionary(x=>x.Key);
+                    var seen=new HashSet<string>();
+                    while(true){
+                        VerifyReader(board);
+                        var state=_bridge.Paper.CardCommand(9,0,new byte[]{(byte)(result.CardCount==0?1:0)});
+                        result.Reading=(state[5]&1)!=0;
+                        if(state[4]==6)break;
                         var h=state.Skip(6).Take(48).ToArray();
-                        var b=result.Books.FirstOrDefault(x=>x.Header.SequenceEqual(h));
-                        if(b==null){b=RemoteCatalog(i,h);result.Books.Add(b);}
-                        b.SetState(i,state);
+                        string key=BitConverter.ToString(h,4,32).Replace("-","");
+                        if(!seen.Add(key))throw new IOException("书库已变化，请刷新。");
+                        ReaderBook b;
+                        if(!all.TryGetValue(key,out b)){
+                            b=RemoteCatalog(0,h);result.Books.Add(b);
+                        }
+                        b.SetState(result.CardCount++,state);
                     }
                     result.HasCard=true;
                     RequestInkStatus();
@@ -82,17 +88,18 @@ namespace CodexToolsHost.Paper
         {
             lock(_bookGate){
                 if(!CanReadBooks || book.Slot<0)return book.Page;
-                var state=ReadSlot(book.Slot);
+                var state=ReadState(book);
                 book.SetState(book.Slot,state);return book.Page;
             }
         }
-        private void WaitDisplay(R02DeviceInfo board,bool? reading)
+        private void WaitDisplay(R02DeviceInfo board,bool? reading,int previousRevision=-1)
         {
             var sw=Stopwatch.StartNew();
             do{
                 VerifyReader(board);RequestInkStatus();Thread.Sleep(110);
                 var status=CurrentInk;
-                if(status!=null && !status.Busy && (!reading.HasValue||status.Playing==reading)){
+                if(status!=null && status.Revision!=previousRevision && !status.Busy &&
+                    (!reading.HasValue||status.Playing==reading)){
                     if(status.Fault && reading==true)throw new IOException("屏幕刷新失败，请重试。");
                     return;
                 }
@@ -113,30 +120,26 @@ namespace CodexToolsHost.Paper
                 _bookWriting=true;
                 try{
                     var board=_bridge.PaperIdentity;VerifyReader(board);
-                    int slot=-1,free=-1;byte[] state=null;uint volume=0;
-                    for(int i=0;i<8;i++){
-                        VerifyReader(board);var item=ReadSlot(i);
-                        if(i==0)volume=BitConverter.ToUInt32(item,62);
-                        else if(volume!=BitConverter.ToUInt32(item,62))throw new IOException("TF 卡已更换。");
-                        if(item[4]==6 && free<0)free=i;
-                        if(book.Header.SequenceEqual(item.Skip(6).Take(48))){state=item;slot=i;break;}
-                    }
-                    if(slot<0){
-                        if(book.Data==null)throw new IOException("找不到卡上原书，请重新选择。");
-                        if(free<0)throw new IOException("TF 书位已满，请先移出一本电子书。");
-                        CloseBook();
-                        slot=free;
-                        if(BitConverter.ToUInt32(ReadSlot(slot),62)!=volume)throw new IOException("TF 卡已更换。");
-                        _bridge.Paper.UploadBook(slot,book,()=>VerifyReader(board),progress);
+                    var state=ReadState(book);
+                    uint volume=BitConverter.ToUInt32(state,62);
+                    int slot=Math.Max(0,book.Slot);
+                    if(state[4]==6){
+                        if(book.PathOnPc==null)throw new IOException("找不到卡上原书，请重新选择。");
+                        CloseBook();VerifyReader(board);
+                        if(BitConverter.ToUInt32(ReadState(book),62)!=volume)throw new IOException("TF 卡已更换。");
+                        _bridge.Paper.UploadBook(0,book,()=>VerifyReader(board),progress);
                     }
                     WaitDisplay(board,null);
-                    state=ReadSlot(slot);book.SetState(slot,state);
+                    state=ReadState(book);book.SetState(slot,state);
                     if(page<0)page=book.Page;
                     if(page>=book.Pages)throw new IOException("选定页码不在本书中。");
                     var payload=book.Header.Take(40).Concat(BitConverter.GetBytes(book.Sequence)).Concat(BitConverter.GetBytes(page+2)).ToArray();
-                    _bridge.Paper.CardCommand(6,slot,payload);
-                    WaitDisplay(board,true);
-                    book.SetState(slot,ReadSlot(slot));
+                    var previous=CurrentInk;
+                    _bridge.Paper.CardCommand(6,0,payload);
+                    // When jumping inside an open book, the old page is already in
+                    // reading mode. Wait for this command's revision to finish.
+                    WaitDisplay(board,true,previous==null?-1:previous.Revision);
+                    book.SetState(slot,ReadState(book));
                     if(book.Page!=page)throw new IOException("页码已变化，请刷新。");
                 }finally{_bookWriting=false;}
             }
@@ -146,12 +149,12 @@ namespace CodexToolsHost.Paper
             lock(_bookGate){
                 var board=_bridge.PaperIdentity;VerifyReader(board);
                 if(PlayingInk)throw new IOException("请先退出阅读。");
-                byte[] before=ReadSlot(book.Slot);
+                byte[] before=ReadState(book);
                 if(!book.Header.SequenceEqual(before.Skip(6).Take(48)) || book.Sequence!=BitConverter.ToUInt32(before,54))
                     throw new IOException("书架已变化，请重新选择。");
                 var payload=book.Header.Take(40).Concat(BitConverter.GetBytes(book.Sequence)).Concat(BitConverter.GetBytes(0x544C4544)).ToArray();
-                _bridge.Paper.CardCommand(7,book.Slot,payload);
-                if(ReadSlot(book.Slot)[4]!=6)throw new IOException("请刷新书架核对。");
+                _bridge.Paper.CardCommand(7,0,payload);
+                if(ReadState(book)[4]!=6)throw new IOException("请刷新书架核对。");
             }
         }
     }

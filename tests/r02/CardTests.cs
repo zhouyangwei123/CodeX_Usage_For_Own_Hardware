@@ -48,7 +48,7 @@ internal sealed class CardTests:IDeviceLink
     }
     static void Select(PaperClient client,int slot,object book,int page){
         var head=(byte[])Field(book,"Header");
-        var query=Cmd(client,0,slot);
+        var query=Cmd(client,0,slot,head.Skip(4).Take(32).ToArray());
         Check(query[4]==0 && head.SequenceEqual(query.Skip(6).Take(48)),"lost title");
         var data=head.Take(40).Concat(query.Skip(54).Take(4)).Concat(BitConverter.GetBytes(page+2)).ToArray();
         Cmd(client,6,slot,data);
@@ -62,6 +62,31 @@ internal sealed class CardTests:IDeviceLink
             var first=File.ReadAllText(args[1]);
             var gb=Path.Combine(folder,"中文编码.txt");
             File.WriteAllText(gb,first,Encoding.GetEncoding("GB18030"));
+            // A mounted-card fixture, using the same scanner as the tray timer.
+            string card=Path.Combine(folder,"Volume"),root=Path.Combine(card,"Books","中文子目录");
+            Directory.CreateDirectory(root);
+            string cache=Path.Combine(folder,"Cache");
+            var scan=New("VolumeIndexer",cache,new Action<string>(delegate{}));
+            File.WriteAllText(Path.Combine(card,"config.txt"),"not a book");
+            File.Copy(gb,Path.Combine(root,"春天.txt"));
+            File.Copy(args[2],Path.Combine(card,"旅行.epub"));
+            Call(scan,"Scan",card,false);
+            Check((bool)Get(scan,"Waiting") && (int)Get(scan,"Count")==0,"did not wait for stable file");
+            File.AppendAllText(Path.Combine(root,"春天.txt"),"abc");
+            Call(scan,"Scan",card,false);
+            Check((int)Get(scan,"Count")==1,"changed file not deferred");
+            Call(scan,"Scan",card,false);
+            File.Copy(args[3],Path.Combine(root,"另一本.MOBI"));
+            Call(scan,"Scan",card,false);Call(scan,"Scan",card,false);
+            Check((int)Get(scan,"Count")==3,"scan did not pick up all three formats");
+            string[] indexed=Directory.GetFiles(Path.Combine(card,"R02BOOKS"),"*.RBK");
+            Check(indexed.Length==3,"wrong number of indexed books");
+            File.WriteAllBytes(Path.Combine(card,"R02BOOKS","ignored.txt"),Encoding.UTF8.GetBytes("hidden"));
+            var time=File.GetLastWriteTimeUtc(indexed[0]);
+            var again=New("VolumeIndexer",cache,new Action<string>(delegate{}));
+            Call(again,"Scan",card,false);Call(again,"Scan",card,false);
+            Check((int)Get(again,"Count")==0 && time==File.GetLastWriteTimeUtc(indexed[0]),"unchanged files rebuilt after reconnect");
+            Console.WriteLine("PASS mounted folder auto-index, three formats, nested Unicode paths, changing files and repeat scans");
             object[] books=new object[4];card_start();
             using(var client=new PaperClient(new CardTests())){
                 int i=0;
@@ -101,13 +126,41 @@ internal sealed class CardTests:IDeviceLink
                 Check(encrypted,"encrypted MOBI must not be read as plain text");
                 Console.WriteLine("PASS MOBI uncompressed, PalmDOC and HUFF/CDIC text agree, encrypted input rejected");
                 Select(client,0,books[0],2);
-                var info=Cmd(client,0,0);
+                var info=Cmd(client,0,0,((byte[])Field(books[0],"Header")).Skip(4).Take(32).ToArray());
                 var stale=info.Skip(6).Take(40).Concat(info.Skip(54).Take(4)).Concat(BitConverter.GetBytes(2)).ToArray();
                 Press(100);
                 bool rejected=false;
                 try{Cmd(client,6,0,stale);}catch(TargetInvocationException e){rejected=e.GetBaseException() is IOException;}
                 Check(rejected,"stale chapter command accepted");
                 Console.WriteLine("PASS four titles, independent bookmarks, encodings and stale command guard");
+                for(int n=4;n<12;n++){
+                    string path=Path.Combine(folder,"第"+n+"册.txt");
+                    File.WriteAllText(path,first);
+                    var b=t.GetMethod("Import",flags|BindingFlags.Static).Invoke(null,new object[]{path,folder});
+                    Call(client,"UploadBook",0,b,new Action(delegate{}),null);
+                }
+                var novel=Path.Combine(folder,"长篇.txt");
+                using(var w=new StreamWriter(novel,false,new UTF8Encoding(false))){
+                    for(int n=1;n<=10000;n++){
+                        w.WriteLine("第"+n+"章 潮声");
+                        for(int k=0;k<10;k++)w.WriteLine(new string((char)('一'+n%20),80));
+                    }
+                }
+                var longBook=t.GetMethod("Import",flags|BindingFlags.Static).Invoke(null,new object[]{novel,folder});
+                var chapters=(IList)Field(longBook,"Chapters");
+                int pages=(int)Field(longBook,"Pages");
+                Check(chapters.Count==10000 && pages>65535,"long book split or truncated");
+                Console.WriteLine("Long book pages="+pages+" chapters="+chapters.Count+" indexed bytes="+new FileInfo((string)Field(longBook,"PathOnPc")).Length);
+                Call(client,"UploadBook",0,longBook,new Action(delegate{}),null);
+                int total=0;
+                while(Cmd(client,9,0,new byte[]{(byte)(total==0?1:0)})[4]==0 && total<20)total++;
+                Check(total==13,"file enumeration: "+total);
+                Select(client,0,longBook,65535);
+                Check(Press(90).SequenceEqual(Render(longBook,65536)),"16-bit boundary");
+                Select(client,0,longBook,pages-1);
+                card_start();Check(Press(5100).SequenceEqual(Render(longBook,pages-1)),"last page recovery");
+                Check(Press(1050).SequenceEqual(Render(longBook,pages-2)),"previous page near end");
+                Console.WriteLine("PASS 13 books, 8000000 body characters, 10000 chapters, page 65536 boundary and cold boot at final page");
             }
             return 0;
         }catch(Exception e){Console.WriteLine(e.GetBaseException());return 1;}

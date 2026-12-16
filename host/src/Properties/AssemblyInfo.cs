@@ -1,6 +1,6 @@
 using System.Reflection;
 [assembly: AssemblyTitle("CodeX Tools Host")]
 [assembly: AssemblyProduct("CodeX Usage")]
-[assembly: AssemblyVersion("0.6.23.0")]
-[assembly: AssemblyFileVersion("0.6.23.0")]
-[assembly: AssemblyInformationalVersion("0.6.23")]
+[assembly: AssemblyVersion("0.6.24.0")]
+[assembly: AssemblyFileVersion("0.6.24.0")]
+[assembly: AssemblyInformationalVersion("0.6.24")]

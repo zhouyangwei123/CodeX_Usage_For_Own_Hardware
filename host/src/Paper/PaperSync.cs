@@ -514,6 +514,7 @@ namespace CodexToolsHost.Paper
 
         public void Dispose()
         {
+            if(Watch!=null)Watch.Dispose();
             _usage.Changed -= OnUsageScanChanged;
             _bridge.PaperIdentified -= OnIdentification;
             _bridge.Codex.Changed -= OnQuotaChanged;

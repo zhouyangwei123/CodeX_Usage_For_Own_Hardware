@@ -398,7 +398,7 @@ void r02_pages_message(uint8_t type, const uint8_t *bytes, uint8_t length)
     switch (type) {
         case MSG_SHELF:
             shelf_request(bytes,length,reader_mode || drawing || redraw ||
-                (length && bytes[0]!=0 && normal_drawing) ||
+                (length && bytes[0]!=0 && bytes[0]!=9 && normal_drawing) ||
                 (reading && length && bytes[0]!=6 && bytes[0]!=8));
             if(shelf_take_open()){
                 if(!reading)switch_reading();

@@ -6,17 +6,7 @@
 
 __declspec(dllexport) void card_start(void)
 {
-    if(!mock_sd){
-        mock_size=131072;
-        mock_sd=calloc(mock_size,512);assert(mock_sd);
-        uint8_t *dir=mock_sd+128*512,*file=mock_sd+136*512;
-        put16(mock_sd+11,512);mock_sd[13]=8;put16(mock_sd+14,32);mock_sd[16]=1;
-        put32(mock_sd+36,96);put32(mock_sd+44,2);
-        memcpy(dir,"R02INK  BIN",11);put32(dir+28,65536*512);put16(dir+26,3);
-        for(unsigned k=3;k<8195;k++)put32(mock_sd+32*512+4*k,k+1);
-        put32(mock_sd+32*512+4*8194,0xfffffff);
-        memcpy(file,"R02INK13",8);put32(file+8,421);
-    }
+    if(!mock_sd)mock_volume();
     shelf_close();r02_pages_init();r02_pages_set_online(true);r02_pages_poll(1,idle);
 }
 

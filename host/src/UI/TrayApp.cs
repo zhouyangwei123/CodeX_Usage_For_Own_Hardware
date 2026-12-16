@@ -51,6 +51,7 @@ namespace CodexToolsHost.UI
             {
                 _antigravity = new AntigravityQuotaService();
                 _paper = new PaperSync(_bridge, _usage, Path.GetDirectoryName(config.ConfigPath), config, _antigravity);
+                _paper.StartBookWatch();
             }
             _updates = new ReleaseUpdateService(typeof(TrayApp).Assembly.GetName().Version,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
