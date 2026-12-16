@@ -12,6 +12,7 @@ typedef struct {
 } r02_reader_status;
 
 void r02_reader_enter(void (*idle)(void));
+void r02_reader_probe(bool enabled);
 void r02_reader_leave(void);
 void r02_reader_poll(bool leaving, void (*idle)(void));
 const r02_reader_status *r02_reader_get_status(void);

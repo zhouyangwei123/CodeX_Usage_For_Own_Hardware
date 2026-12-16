@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using CodexToolsHost.Usage;
 
 namespace CodexToolsHost.Paper
@@ -24,6 +25,29 @@ namespace CodexToolsHost.Paper
         private DateTime _nextInk;
         private string _foodFile;
         private byte _food;
+        internal bool CanOpenReader
+        {
+            get
+            {
+                var board=_bridge.PaperIdentity;
+                return !_disposed && board!=null && board.SupportsReaderControl && _bridge.CanSyncPaper;
+            }
+        }
+        internal async Task<string> OpenReaderAsync()
+        {
+            var board=_bridge.PaperIdentity;
+            if(!CanOpenReader || board==null || !board.SupportsReaderControl)
+                throw new IOException("请连接支持上位机启动读卡器的 App 0.11 或更高版本。");
+            await Task.Run(()=>_bridge.Paper.StartReader(()=>CanOpenReader &&
+                Object.ReferenceEquals(board,_bridge.PaperIdentity))).ConfigureAwait(false);
+            return "已请求切换读卡器。使用后先在 Windows 安全弹出，再按住侧键 2 秒退出。";
+        }
+        internal bool SetInkMode(bool game)
+        {
+            var ink=CurrentInk;
+            return CanOpenReader && ink!=null && !ink.Busy &&
+                (ink.Playing==game || _bridge.Paper.InkCommand(4,(byte)(game?1:0),ink.Revision));
+        }
         private bool InkReady
         {
             get

@@ -49,6 +49,34 @@ namespace CodexToolsHost.Paper
         private byte _wantedType;
         private byte[] _ack;
         private int _connection;
+        private int _readerAck=-1;
+        internal void StartReader(Func<bool> stillCurrent)
+        {
+            lock(_transfer)
+            {
+                int connection;
+                lock(_response)
+                {
+                    connection=_connection;
+                    CheckConnection(connection);
+                    if(!stillCurrent())throw new IOException("设备已变化，请重新连接。");
+                    _readerAck=-1;
+                }
+                if(!_link.Send(FrameCodec.MsgReaderEnter,Encoding.ASCII.GetBytes("R02MSC01")))
+                    throw new IOException("未能发送读卡器启动指令。");
+                var wait=Stopwatch.StartNew();
+                lock(_response)
+                {
+                    while(_readerAck<0 && wait.ElapsedMilliseconds<2500)
+                    {
+                        CheckConnection(connection);
+                        ThreadMonitor.Wait(_response,Math.Max(1,2500-(int)wait.ElapsedMilliseconds));
+                    }
+                    if(_readerAck<0)throw new IOException("设备未确认。请查看墨水屏或等待重新连接。");
+                    if(_readerAck!=0)throw new IOException("设备正忙，请松开侧键，等刷新完成再试。");
+                }
+            }
+        }
         private int _startupRevision;
         private bool _disposed;
         private PaperStatus _status;
@@ -219,7 +247,12 @@ namespace CodexToolsHost.Paper
             lock (_response)
             {
                 if (_disposed) return;
-                if (type == FrameCodec.MsgInkState && data.Length == 10 && data[0] == 1 &&
+                if (type == FrameCodec.MsgAck && data.Length==2 && data[0]==FrameCodec.MsgReaderEnter)
+                {
+                    _readerAck=data[1];
+                    ThreadMonitor.PulseAll(_response);
+                }
+                else if (type == FrameCodec.MsgInkState && data.Length == 10 && data[0] == 1 &&
                     data[1] <= 1 && data[2] <= 1 && data[3] < 42 && data[4] < 8 && data[5] <= 5 && data[6] <= 2)
                     _ink = new InkStatus(data);
                 else if (type == FrameCodec.MsgPaperStatus && data.Length == 8)

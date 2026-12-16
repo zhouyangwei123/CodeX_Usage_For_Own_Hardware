@@ -11,7 +11,7 @@
 #include <string.h>
 
 #ifndef R02_VERSION_MINOR
-#define R02_VERSION_MINOR 10u
+#define R02_VERSION_MINOR 11u
 #endif
 
 __attribute__((section(".image_header"), used))
@@ -22,7 +22,9 @@ const uint32_t r02_application_header[8] = {
 
 extern PCD_HandleTypeDef hpcd_USB_FS;
 static volatile bool led_started;
-static bool switch_requested;
+static bool exit_reader;
+static uint8_t enter_reader;
+static uint32_t requested_at;
 
 void SysTick_Handler(void)
 {
@@ -139,18 +141,25 @@ static void send_info(void)
   info[7] = (uint8_t)(uptime >> 8);
   memcpy(info + 8, "B-EPAPER-R02", 12);
   usb_identity(info + 24);
-  info[36] = 3u; /* Bit 0: startup page. Bit 1: Ink Post v1. */
+  info[36] = 7u; /* Startup page, Ink Post v1, host-controlled reader. */
   protocol_send(MSG_INFO, info, sizeof(info));
 }
 
 /* Dispatch a validated CDC frame on the main loop. */
 void app_on_message(uint8_t type, const uint8_t *payload, uint8_t length)
 {
+  if (enter_reader) return; /* drain ACK before disconnect */
   if (type == MSG_CFG_REQ && length == 0) send_info();
   else if (type == MSG_PING && length == 4) protocol_send(MSG_PONG, payload, length);
   else if (type == MSG_ENTER_DFU) firmware_update_request(payload, length);
   else if (type == MSG_STATUS && length >= 1) r02_led_status(payload[0]);
-  else r02_pages_message(type, payload, length);
+  else {
+    r02_pages_message(type, payload, length);
+    if (type == MSG_READER_ENTER) {
+      enter_reader = r02_pages_take_reader_start();
+      requested_at = HAL_GetTick();
+    }
+  }
 }
 
 uint32_t r02_reader_now(void) { return HAL_GetTick(); }
@@ -158,7 +167,7 @@ uint32_t r02_reader_now(void) { return HAL_GetTick(); }
 static void service_key(void)
 {
   r02_pages_key((GPIOA->IDR & GPIO_PIN_0) == 0, HAL_GetTick());
-  if (r02_pages_take_long_press()) switch_requested = true;
+  if (r02_pages_take_long_press()) exit_reader = true;
 }
 
 static void service_cdc(void)
@@ -199,12 +208,13 @@ int main(void)
   protocol_init();
   r02_pages_init();
   MX_USB_Device_Init();
-  bool reader = false, leaving = false;
+  bool reader = false, leaving = false, probe = false;
+  uint32_t probe_started=0;
   for (;;) {
     if (reader) {
       service_key();
-      if (switch_requested) {
-        switch_requested = false;
+      if (exit_reader || (probe && HAL_GetTick()-probe_started >= 12000u)) {
+        exit_reader = probe = false;
         leaving = true;
         r02_msc_request_stop();
       }
@@ -218,18 +228,23 @@ int main(void)
         MX_USB_Device_Init();
         r02_pages_set_reader(false);
         r02_pages_resume();
-        reader = leaving = false;
+        reader = leaving = exit_reader = false;
       }
     } else {
       service_cdc();
-      if (switch_requested) {
-        switch_requested = false;
+      if (enter_reader) {
+        if (!r02_usb_cdc_connected()) { enter_reader=0; continue; }
+        if (HAL_GetTick()-requested_at < 180u) continue;
+        probe=enter_reader==2u;
+        enter_reader=0;
+        r02_reader_probe(probe);
         r02_pages_set_reader(true);
         r02_usb_stop();
         uint32_t disconnected = HAL_GetTick();
         r02_reader_enter(service_key);
         disconnect_delay(disconnected);
         r02_usb_start_msc();
+        probe_started=HAL_GetTick();
         reader = true;
       } else {
         r02_pages_poll(HAL_GetTick(), service_cdc);

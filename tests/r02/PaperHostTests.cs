@@ -858,6 +858,13 @@ internal static class PaperHostTests
             link.EmitInfo(inkInfo);
             tick.Invoke(sync,null);
             Check(link.InkBytes!=null && link.InkBytes[0]==0,"new hardware receives game query");
+            var canRead=typeof(PaperSync).GetProperty("CanOpenReader",BindingFlags.Instance|BindingFlags.NonPublic);
+            Check(!(bool)canRead.GetValue(sync,null),"reader stays unavailable on App 0.10");
+            inkInfo[36]=7; inkInfo[1]=11;link.EmitInfo(inkInfo);
+            Check((bool)canRead.GetValue(sync,null),"App 0.11 announces host-started MSC");
+            var openReader=typeof(PaperSync).GetMethod("OpenReaderAsync",BindingFlags.Instance|BindingFlags.NonPublic);
+            ((Task<string>)openReader.Invoke(sync,null)).GetAwaiter().GetResult();
+            Check(link.ReaderStarts==1,"reader sends exactly one startup request with ACK");
             byte[] state={1,1,0,2,0,0,0,42,1,0};
             link.GameState(state);
             select.Invoke(sync,new object[]{1});
@@ -1371,6 +1378,7 @@ internal static class PaperHostTests
             if (receiver != null) receiver(FrameCodec.MsgPaperStatus, status);
         }
 
+        public int ReaderStarts;
         public byte[] InkBytes;
         public void GameState(byte[] data){FrameReceived(FrameCodec.MsgInkState,data);}
         public void EmitInfo(byte[] info)
@@ -1381,6 +1389,11 @@ internal static class PaperHostTests
 
         public bool Send(byte type, byte[] bytes)
         {
+            if(type==FrameCodec.MsgReaderEnter && Encoding.ASCII.GetString(bytes)=="R02MSC01"){
+                ReaderStarts++;
+                FrameReceived(FrameCodec.MsgAck,new byte[]{type,0});
+                return true;
+            }
             if(type==FrameCodec.MsgInkCtrl){InkBytes=bytes;return true;}
             if (type == FrameCodec.MsgStatus)
             {

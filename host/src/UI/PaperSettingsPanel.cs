@@ -23,6 +23,7 @@ namespace CodexToolsHost.UI
         private readonly TextBox _startup = Editor("startupText", 240);
         private readonly Label _status = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private readonly Label _result = new Label { Name = "paperResult", AutoSize = true, Dock = DockStyle.Fill };
+        private readonly Button _reader = new Button { Name = "paperReader", Text = "启动 TF 读卡器" };
         private readonly Button _refresh = new Button { Text = "更新页面" };
         private readonly CheckBox _showQuotaReset = new CheckBox { Name = "paperShowQuotaReset", AutoSize = true,
             Text = "显示额度重置时刻", Margin = new Padding(0, 8, 0, 0) };
@@ -56,13 +57,17 @@ namespace CodexToolsHost.UI
             Dock = DockStyle.Fill;
             Padding = new Padding(24, 18, 24, 16);
             AutoScroll = true;
-            foreach (Button button in new[] { _send, _preset, _refresh, _settle }) PaperUiStyle.FitAction(button);
+            foreach (Button button in new[] { _send, _preset, _refresh, _settle, _reader }) PaperUiStyle.FitAction(button);
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 222));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.Controls.Add(PaperUiStyle.Heading("墨水屏"), 0, 0);
-            var refreshBar = Actions(_refresh);
+            var refreshBar = Actions(_refresh, _reader);
+            _reader.Click += delegate {
+                if (!_working && _sync!=null && _sync.CanOpenReader)
+                    RunActionAsync("正在切换 TF 读卡器…", _sync.OpenReaderAsync);
+            };
             refreshBar.FlowDirection = FlowDirection.RightToLeft;
             layout.Controls.Add(refreshBar, 1, 0);
 
@@ -478,6 +483,7 @@ namespace CodexToolsHost.UI
             bool ready = _sync != null && _sync.IsReady;
             bool startupReady = ready && _sync.IsStartupReady;
             _refresh.Enabled = ready && !_working;
+            _reader.Enabled = ready && !_working && _sync.CanOpenReader;
             if (!EditingStartup) _send.Text = NoteActionLabel();
             _send.Enabled = !_working && (EditingStartup ? startupReady : _sync != null);
             _settle.Enabled = startupReady && !_working;

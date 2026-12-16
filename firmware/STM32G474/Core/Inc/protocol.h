@@ -37,6 +37,7 @@
 #define MSG_PAPER_QUERY  0x23
 #define MSG_PAPER_STARTUP_QUERY 0x24
 #define MSG_INK_CTRL 0x25
+#define MSG_READER_ENTER 0x26
 
 /* 设备 -> 主机 */
 #define MSG_INFO         0x81

@@ -21,6 +21,7 @@ void r02_pages_key(bool down, uint32_t tick);
 void r02_pages_set_online(bool online);
 void r02_pages_set_reader(bool enabled);
 bool r02_pages_take_long_press(void);
+uint8_t r02_pages_take_reader_start(void);
 void r02_pages_resume(void);
 void r02_static_decode(uint8_t *bitmap);
 void r02_pages_poll(uint32_t tick, void (*idle)(void));

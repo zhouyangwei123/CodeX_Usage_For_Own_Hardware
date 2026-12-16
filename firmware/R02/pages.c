@@ -30,6 +30,13 @@ static uint8_t selected, displayed, present, return_page;
 static enum key_gesture key_gesture;
 static bool pending, display_fault, key_raw, key_stable, second_candidate, boot_auto, boot_visible;
 static bool online, reader_mode, startup_return, long_press;
+static uint8_t reader_start;
+uint8_t r02_pages_take_reader_start(void)
+{
+    uint8_t request=reader_start;
+    reader_start=0;
+    return request;
+}
 static InkState ink;
 static uint16_t revision;
 static bool restore_page, game, redraw, drawing, save_pending, save_fault, ignore_choice;
@@ -66,6 +73,10 @@ static void ink_control(const uint8_t *bytes,uint8_t length)
                 choose(v!=0);
                 return;
             }
+        } else if(op==4 && v<2 && game!=(v!=0) && rev==revision && key_gesture==KEY_IDLE &&
+                  !key_raw && !drawing && !redraw && !reader_mode && online){
+            switch_game();
+            return;
         } else if((op==2 && v>0 && v<=5 && v!=ink.item) ||
                   (op==3 && v<=2 && v>ink.form)){
             if(op==2) ink.item=v; else ink.form=v;
@@ -159,6 +170,7 @@ static void builtin_startup(void)
 void r02_pages_init(void)
 {
     restore_page=game=redraw=drawing=save_pending=save_fault=ignore_choice=false;
+    reader_start=0;
     revision=0;
     if (!ink_load(&ink) || ink.chapter>=8 || ink.room>41 || ink.item>5 || ink.form>2)
         memset(&ink,0,sizeof(ink));
@@ -246,6 +258,7 @@ bool r02_pages_take_long_press(void)
 void r02_pages_resume(void)
 {
     incoming.active = false;
+    redraw=game;
     displayed = 0xffu;
     displayed_crc = 0;
     boot_auto = false;
@@ -276,7 +289,7 @@ void r02_pages_key(bool down, uint32_t tick)
         } else if ((key_gesture == KEY_FIRST_DOWN || key_gesture == KEY_SECOND_DOWN) &&
                    key_changed - pressed_since >= KEY_LONG_MS) {
             if (!reader_mode && key_changed - pressed_since >= KEY_GAME_MS) switch_game();
-            else if (!game) long_press = true;
+            else if (reader_mode) long_press = true; /* exit only; CDC entry is host-only */
             key_gesture = KEY_IDLE;
         } else if (game && key_gesture == KEY_FIRST_DOWN) {
             if(!ignore_choice) choose(key_changed - pressed_since >= KEY_B_MS);
@@ -368,6 +381,21 @@ void r02_pages_message(uint8_t type, const uint8_t *bytes, uint8_t length)
     uint8_t result;
     uint16_t id = 0;
     switch (type) {
+        case MSG_READER_ENTER: {
+            /* Only explicit host commands can initiate CDC -> MSC. T is a
+             * time-limited, media-isolated USB enumeration check. */
+            uint8_t reply[2]={MSG_READER_ENTER, ACK_FORMAT};
+            if(length==8 && memcmp(bytes,"R02MSC0",7)==0 && (bytes[7]=='1'||bytes[7]=='T')){
+                reply[1]=ACK_ORDER;
+                if(online && !reader_mode && !reader_start && !key_raw && key_gesture==KEY_IDLE &&
+                   !drawing && !save_pending && !incoming.active){
+                    reader_start=bytes[7]=='T'?2u:1u;
+                    reply[1]=ACK_OK;
+                }
+            }
+            protocol_send(MSG_ACK,reply,2);
+            return;
+        }
         case MSG_INK_CTRL:
             ink_control(bytes,length);
             return;

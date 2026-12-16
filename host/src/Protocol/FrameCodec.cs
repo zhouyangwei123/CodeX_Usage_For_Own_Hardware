@@ -31,6 +31,7 @@ namespace CodexToolsHost.Protocol
         public const byte MsgPaperStartupQuery = 0x24;
         public const byte MsgInkCtrl = 0x25;
         public const byte MsgInkState = 0x88;
+        public const byte MsgReaderEnter = 0x26;
 
         public const byte MsgInfo = 0x81;
         public const byte MsgEvtButton = 0x82;

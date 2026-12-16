@@ -122,9 +122,24 @@ namespace CodexToolsHost.UI
                     SaveConfigQuietly(); SyncSettingsHud();
                 };
                 hudOptions.DropDownItems.Add(gameUsage);
+                var reader = new ToolStripMenuItem("启动 TF 读卡器");
+                var game = new ToolStripMenuItem("打开失物邮局");
+                menu.Opening += delegate {
+                    reader.Enabled = _paper.CanOpenReader;
+                    var ink = _paper.CurrentInk;
+                    game.Enabled = reader.Enabled && ink!=null && !ink.Busy;
+                    game.Text = ink!=null && ink.Playing ? "退出失物邮局" : "打开失物邮局";
+                    game.Checked = ink!=null && ink.Playing;
+                };
+                game.Click += delegate { _paper.SetInkMode(!game.Checked); };
+                reader.Click += async delegate {
+                    reader.Enabled=false;
+                    try { await _paper.OpenReaderAsync(); }
+                    catch(Exception ex) { if(!_exiting)MessageBox.Show(ex.Message,"TF 读卡器",MessageBoxButtons.OK,MessageBoxIcon.None); }
+                };
                 menu.Items.AddRange(new ToolStripItem[] {
                     _statusItem, new ToolStripSeparator(), settingsItem, refreshItem, _quotaHudItem,
-                    hudOptions, usageSource, new ToolStripSeparator(), _updateItem, exitItem });
+                    hudOptions, usageSource, game, reader, new ToolStripSeparator(), _updateItem, exitItem });
                 if (!SystemInformation.HighContrast) PaperUiStyle.StyleMenu(menu);
             }
             else

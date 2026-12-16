@@ -2,7 +2,7 @@ param([string]$FirmwareDirectory, [switch]$FirmwareOnly)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $FirmwareOnly) {
-    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.10' }
+    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.11' }
     $FirmwareDirectory = (Resolve-Path -LiteralPath $FirmwareDirectory).Path
 }
 $out = Join-Path $repo 'artifacts\r02-tests'

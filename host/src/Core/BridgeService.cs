@@ -487,7 +487,7 @@ namespace CodexToolsHost.Core
                 var current = _paperIdentity;
                 bool identified = current == null || current.Serial != info.Serial || current.Version != info.Version
                     || current.PageProtocol != info.PageProtocol || current.SupportsStartupPage != info.SupportsStartupPage
-                    || current.SupportsInkPost != info.SupportsInkPost;
+                    || current.SupportsInkPost != info.SupportsInkPost || current.SupportsReaderControl != info.SupportsReaderControl;
                 if (identified) _paperIdentity = info;
                 RaiseStatus("R0.2 · 固件 " + info.Version + " · " + DevicePort);
                 if (!_firmwareUpdating && identified) RaisePaperIdentified();

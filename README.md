@@ -1,6 +1,6 @@
 # CodeX Usage (R0.2 墨水屏版)
 
-[失物邮局开发版说明](docs/R02-INKPOST-DEV.md) · 上位机 0.6.19 和 App 0.10，含 Windows 固件模拟器。尚未实板验收。
+[失物邮局开发版说明](docs/R02-INKPOST-DEV.md) · 上位机 0.6.20 和 App 0.11，含 Windows 固件模拟器。TF 读卡器由上位机启动，侧键长按 5 秒切换游戏。
 
 [上位机 0.6.18 使用说明](docs/R02-HOST-0.6.18.md) · 压缩日志、逐响应去重、缓存统计切换及 Codex 用量明细页。
 

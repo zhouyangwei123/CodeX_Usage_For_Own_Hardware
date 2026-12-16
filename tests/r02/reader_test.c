@@ -507,6 +507,14 @@ int main(int argc, char **argv)
     assert(r02_msc_can_stop() && !out);
     r02_msc_configured(false);
     r02_reader_leave();
+    opening_fails=false;inserted=true;
+    int before=(int)opens;
+    r02_reader_probe(true);
+    r02_reader_enter(idle);
+    poll();
+    assert(!powered && (int)opens==before && r02_reader_get_status()->state==R02_READER_NO_CARD);
+    r02_reader_leave();
+    puts("PASS host probe isolates media even with a card physically present");
     puts("PASS BOT/SCSI responses, residues and reset recovery, including reset during card I/O");
     puts("PASS multi-chunk READ/WRITE, VERIFY, write protection, hot-plug sense, and safe eject");
     puts("PASS reader refresh is gated by active I/O, 2 s quiet, 5 s spacing, and frame CRC");

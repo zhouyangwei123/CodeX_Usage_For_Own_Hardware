@@ -7,6 +7,8 @@
 enum { DETECT_MS = 50, IO_QUIET_MS = 2000, SCREEN_INTERVAL_MS = 5000 };
 
 static r02_reader_status status;
+static bool probe_only;
+void r02_reader_probe(bool enabled) { probe_only=enabled; }
 static uint8_t bitmap[R02_IMAGE_SIZE];
 static uint32_t changed_at, last_io, last_refresh, shown_crc;
 static bool raw_inserted, inserted, attention, prevent_removal, shown, screen_dirty;
@@ -34,7 +36,7 @@ static bool open_card(void (*idle)(void))
 static void detect_card(bool leaving, void (*idle)(void))
 {
     uint32_t tick = r02_reader_now();
-    bool sample = r02_sd_inserted();
+    bool sample = !probe_only && r02_sd_inserted();
     if (sample != raw_inserted) {
         raw_inserted = sample;
         changed_at = tick;
@@ -121,7 +123,7 @@ void r02_reader_enter(void (*idle)(void))
     r02_msc_begin();
     status = (r02_reader_status){.state = R02_READER_NO_CARD};
     attention = prevent_removal = inserted = shown = false;
-    raw_inserted = r02_sd_inserted();
+    raw_inserted = !probe_only && r02_sd_inserted();
     changed_at = r02_reader_now();
     /* Settle the physical switch and initialize the card ahead of enumeration. */
     while (raw_inserted && r02_reader_now() - changed_at < DETECT_MS) {
@@ -139,6 +141,7 @@ void r02_reader_enter(void (*idle)(void))
 void r02_reader_leave(void)
 {
     r02_sd_off();
+    probe_only=false;
     r02_led_reader(R02_LED_READER_OFF);
 }
 
