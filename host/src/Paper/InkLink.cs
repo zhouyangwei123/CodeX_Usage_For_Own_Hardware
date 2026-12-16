@@ -39,13 +39,14 @@ namespace CodexToolsHost.Paper
                 return !_disposed && board!=null && board.SupportsReaderControl && _bridge.CanSyncPaper;
             }
         }
-        internal async Task<string> OpenReaderAsync()
+        internal Task<string> OpenReaderAsync(){return BeginReaderAsync(false);}
+        internal async Task<string> BeginReaderAsync(bool prepare)
         {
             var board=_bridge.PaperIdentity;
             if(!CanOpenReader || board==null || !board.SupportsReaderControl)
                 throw new IOException("请连接支持上位机启动读卡器的 App 0.11 或更高版本。");
             await Task.Run(()=>_bridge.Paper.StartReader(()=>CanOpenReader &&
-                Object.ReferenceEquals(board,_bridge.PaperIdentity))).ConfigureAwait(false);
+                Object.ReferenceEquals(board,_bridge.PaperIdentity),prepare)).ConfigureAwait(false);
             return "已请求切换读卡器。使用后先在 Windows 安全弹出，再按住侧键 2 秒退出。";
         }
         internal bool SetInkMode(bool game)

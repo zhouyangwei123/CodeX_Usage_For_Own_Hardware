@@ -11,7 +11,7 @@
 #include <string.h>
 
 #ifndef R02_VERSION_MINOR
-#define R02_VERSION_MINOR 12u
+#define R02_VERSION_MINOR 14u
 #endif
 
 __attribute__((section(".image_header"), used))
@@ -141,7 +141,7 @@ static void send_info(void)
   info[7] = (uint8_t)(uptime >> 8);
   memcpy(info + 8, "B-EPAPER-R02", 12);
   usb_identity(info + 24);
-  info[36] = 15u; /* startup, offline game, reader, adventure and page controls */
+  info[36] = 31u; /* startup, offline game, reader, adventure and page controls */
   protocol_send(MSG_INFO, info, sizeof(info));
 }
 
@@ -208,12 +208,13 @@ int main(void)
   protocol_init();
   r02_pages_init();
   MX_USB_Device_Init();
-  bool reader = false, leaving = false, probe = false;
+  bool reader = false, leaving = false, probe = false, preparing = false;
   uint32_t probe_started=0;
   for (;;) {
     if (reader) {
       service_key();
-      if (exit_reader || (probe && HAL_GetTick()-probe_started >= 12000u)) {
+      if (exit_reader || (preparing && (r02_reader_get_status()->state==R02_READER_EJECTED ||
+          (r02_reader_get_status()->state!=R02_READER_READY && HAL_GetTick()-probe_started>20000u))) || (probe && HAL_GetTick()-probe_started >= 12000u)) {
         exit_reader = probe = false;
         leaving = true;
         r02_msc_request_stop();
@@ -235,6 +236,7 @@ int main(void)
       if (enter_reader) {
         if (!r02_usb_cdc_connected()) { enter_reader=0; continue; }
         if (HAL_GetTick()-requested_at < 180u) continue;
+        preparing=enter_reader==3u;
         probe=enter_reader==2u;
         enter_reader=0;
         r02_reader_probe(probe);

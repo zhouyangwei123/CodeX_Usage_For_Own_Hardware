@@ -12,7 +12,7 @@ using System.Web.Script.Serialization;
 namespace CodexToolsHost.Paper
 {
     // The stock ink runtime is embedded in the release EXE, loaded only when reading.
-    internal sealed class AdventureBook
+    internal sealed partial class AdventureBook
     {
         private static byte[] Resource(string key)
         {
@@ -29,7 +29,7 @@ namespace CodexToolsHost.Paper
         {return target.GetType().GetProperty(prop).GetValue(target,null);}
         private static object Call(object target,string name,params object[] args)
         {return target.GetType().GetMethod(name,args.Select(a=>a.GetType()).ToArray()).Invoke(target,args);}
-        private static readonly JavaScriptSerializer Json=new JavaScriptSerializer {MaxJsonLength=16*1024*1024};
+        private static JavaScriptSerializer Json { get { return new JavaScriptSerializer {MaxJsonLength=16*1024*1024}; } }
         private readonly string source, save;
         private object story;
         private string text;
@@ -148,7 +148,8 @@ namespace CodexToolsHost.Paper
         }
         private void Save()
         {
-            var state=new Bookmark{Ink=(string)Call(Get(story,"state"),"ToJson"),Text=text,Page=page,Choice=choice,ChoicePart=choicePart};
+            if(compiling)return;
+            var state=Snapshot();
             string next=save+".new";
             try
             {
@@ -172,7 +173,7 @@ namespace CodexToolsHost.Paper
                 if(button==1 && page==0 && pages.Count==2)return false;
                 page=button==0?page+1:page==0?pages.Count-1:page-1;
             }
-            else if(End){if(button==1)return false;Restart();return true;}
+            else if(End){if(button==1)return false;if(compiling)return true;Restart();return true;}
             else if(ListMode && button==0)
             {
                 if(Options.Length==1)page=0;
@@ -220,10 +221,10 @@ namespace CodexToolsHost.Paper
         {
             var frame=new Canvas();
             frame.Text(Fit(title,115),8,5,bold:true);
-            RightMediumText(frame,end?"END":current.ToString(Invariant)+"/"+count,192,7);
+            if(count>0)RightMediumText(frame,end?"END":current.ToString(Invariant)+"/"+count,192,7);
             frame.Rule(7,192,26);
             int y=34+(6-lines.Length)*5;
-            foreach(var line in lines){frame.Text(line,9,y);y+=19;}
+            foreach(var line in lines){frame.Text(line,9,y,bold:true);y+=19;}
             for(int k=0;k<2;k++)
             {
                 y=151+24*k;

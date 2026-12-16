@@ -37,7 +37,7 @@ namespace CodexToolsHost.Paper
         }
     }
 
-    public sealed class PaperClient : IDisposable
+    public sealed partial class PaperClient : IDisposable
     {
         public const byte StartupPage = 3;
         private const int StartupMetadataBytes = 128;
@@ -50,7 +50,7 @@ namespace CodexToolsHost.Paper
         private byte[] _ack;
         private int _connection;
         private int _readerAck=-1;
-        internal void StartReader(Func<bool> stillCurrent)
+        internal void StartReader(Func<bool> stillCurrent,bool prepare=false)
         {
             lock(_transfer)
             {
@@ -62,7 +62,7 @@ namespace CodexToolsHost.Paper
                     if(!stillCurrent())throw new IOException("设备已变化，请重新连接。");
                     _readerAck=-1;
                 }
-                if(!_link.Send(FrameCodec.MsgReaderEnter,Encoding.ASCII.GetBytes("R02MSC01")))
+                if(!_link.Send(FrameCodec.MsgReaderEnter,Encoding.ASCII.GetBytes(prepare?"R02MSC0L":"R02MSC01")))
                     throw new IOException("未能发送读卡器启动指令。");
                 var wait=Stopwatch.StartNew();
                 lock(_response)
@@ -256,7 +256,13 @@ namespace CodexToolsHost.Paper
             lock (_response)
             {
                 if (_disposed) return;
-                if (type == FrameCodec.MsgAck && data.Length==2 && data[0]==FrameCodec.MsgReaderEnter)
+                if(type==0x89 && data.Length>=5 && data[0]==_cardOp && data[1]==_cardSlot &&
+                    BitConverter.ToUInt16(data,2)==_cardTag)
+                {
+                    _cardReply=data;
+                    ThreadMonitor.PulseAll(_response);
+                }
+                else if (type == FrameCodec.MsgAck && data.Length==2 && data[0]==FrameCodec.MsgReaderEnter)
                 {
                     _readerAck=data[1];
                     ThreadMonitor.PulseAll(_response);

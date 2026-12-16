@@ -28,7 +28,7 @@ namespace CodexToolsHost.UI
             var slow=new ToolStripMenuItem("硬件翻页使用全刷");
             var add=new ToolStripMenuItem("导入 Ink 剧本…");
             root.DropDownItems.AddRange(new ToolStripItem[]{local,remote,builtIn,
-                new ToolStripSeparator(),add,startOver,stop,new ToolStripSeparator(),slow});
+                new ToolStripSeparator(),add,startOver,stop,new ToolStripSeparator(),slow,CardMenu()});
             root.DropDownOpening+=delegate{
                 var ink=_paper.CurrentInk;
                 bool busy=_sendingStory || (ink!=null && ink.Busy);
@@ -62,20 +62,30 @@ namespace CodexToolsHost.UI
                     if(dialog.ShowDialog()!=DialogResult.OK)return;
                     try
                     {
-                        Directory.CreateDirectory(Library);
-                        var book=new AdventureBook(Library,dialog.FileName);
-                        var name=Path.Combine(Library,Path.GetFileName(dialog.FileName));
-                        if(!string.Equals(name,dialog.FileName,StringComparison.OrdinalIgnoreCase))
-                        {
-                            if(File.Exists(name))name=Path.Combine(Library,Path.GetFileNameWithoutExtension(name)+"-"+DateTime.Now.ToString("yyyyMMddHHmmss")+".json");
-                            File.Copy(dialog.FileName,name,false);
-                        }
-                        StartReading(book,false);
+                        ImportStory(dialog.FileName);
                     }
                     catch(Exception){MessageBox.Show("无法导入。请选择已编译的 Ink JSON 文件，大小不超过 8 MiB。","文字冒险");}
                 }
             };
             return root;
+        }
+        private void ImportStory(string path)
+        {
+            Directory.CreateDirectory(Library);
+            lock(CardLibrary.Gate)
+            {
+                var book=new AdventureBook(Library,path);
+                string name=Path.Combine(Library,Path.GetFileName(path));
+                if(!string.Equals(name,path,StringComparison.OrdinalIgnoreCase))
+                {
+                    if(File.Exists(name) && !System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(path),File.ReadAllBytes(name)))
+                        name=Path.Combine(Library,Path.GetFileNameWithoutExtension(path)+"-"+DateTime.Now.ToString("yyyyMMddHHmmss")+".json");
+                    if(!File.Exists(name))File.Copy(path,name,false);
+                    book=new AdventureBook(Library,name);
+                }
+                StartReading(book,false);
+                _nextCard=DateTime.MinValue;
+            }
         }
         private void Populate(ToolStripMenuItem group,bool remote)
         {
@@ -97,7 +107,7 @@ namespace CodexToolsHost.UI
         {
             var item=new ToolStripMenuItem(title.Replace("&","&&"));
             item.Click+=delegate{
-                try{StartReading(new AdventureBook(Library,path),remote);}
+                try{lock(CardLibrary.Gate)StartReading(new AdventureBook(Library,path),remote);}
                 catch(Exception ex){ReadingError(ex);}
             };
             group.DropDownItems.Add(item);
@@ -105,8 +115,11 @@ namespace CodexToolsHost.UI
         private void StartReading(AdventureBook book,bool remote)
         {
             if(_sendingStory)return;
-            book.SaveInitial();
-            if(book.SaveFailed)throw new InvalidDataException("存档未成功写入，请检查本机目录。");
+            lock(CardLibrary.Gate){
+                book.SaveInitial();
+                if(book.SaveFailed)throw new InvalidDataException("存档未成功写入，请检查本机目录。");
+                _bookOpen=true;
+            }
             if(_book!=null && !_remoteStory && remote)RestoreHud();
             if(_remoteStory&&!remote)_paper.SetInkMode(false);
             if(!remote && (_book==null||_remoteStory))_hideAfterReading=!_quotaHud.Visible;
@@ -128,7 +141,7 @@ namespace CodexToolsHost.UI
             _paper.ReadingRemote=false;
             if(_remoteStory)_paper.SetInkMode(false);
             else RestoreHud();
-            _book=null;_remoteStory=false;_expectedRevision=-1;
+            _book=null;_remoteStory=false;_expectedRevision=-1;_bookOpen=false;_nextCard=DateTime.MinValue;
         }
         private void ReadingError(Exception ex)
         {

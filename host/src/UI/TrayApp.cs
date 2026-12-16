@@ -124,7 +124,7 @@ namespace CodexToolsHost.UI
                 hudOptions.DropDownItems.Add(gameUsage);
                 var reader = new ToolStripMenuItem("启动 TF 读卡器");
                 var game = AdventureMenu();
-                menu.Opening += delegate { reader.Enabled=_paper.CanOpenReader && !_sendingStory; };
+                menu.Opening += delegate { reader.Enabled=_paper.CanOpenReader && !_sendingStory && !_cardWorking; };
                 reader.Click += async delegate {
                     reader.Enabled=false;
                     try { await _paper.OpenReaderAsync(); }
@@ -512,6 +512,7 @@ namespace CodexToolsHost.UI
         {
             if (disposing)
             {
+                if (_cardTimer!=null)_cardTimer.Dispose();
                 if (_storyTimer!=null) { StopReading(); _storyTimer.Dispose(); }
                 if (!_exiting)
                 {

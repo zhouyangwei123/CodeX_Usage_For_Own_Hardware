@@ -56,6 +56,9 @@ static void label(const char *str, int x, int y, bool white)
                     /* Thicken isolated strokes, retain the white gap before a neighbour. */
                     int w=(c<14 && !(bits & (0x6000 >> c))) ? 2 : 1;
                     rect(x+c,y+r,w,1,white);
+                    if(r<14 && !(ink_glyph[id-1][2*r+2+c/8] & (128u>>(c%8))) &&
+                       !(ink_glyph[id-1][2*r+4+c/8] & (128u>>(c%8))))
+                        rect(x+c,y+r+1,1,1,white);
                 }
         }
         x += 16;

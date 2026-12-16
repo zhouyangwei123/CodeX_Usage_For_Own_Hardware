@@ -50,7 +50,7 @@ def build(arm, minor, out):
         "stm32g4xx_hal_pwr_ex", "stm32g4xx_hal_pcd", "stm32g4xx_hal_pcd_ex",
         "stm32g4xx_ll_usb", "stm32g4xx_hal_flash", "stm32g4xx_hal_flash_ex",
     ]
-    run(gcc, *common, "-DUSE_HAL_DRIVER", "-DR02_VERSION_MINOR=" + str(minor),
+    run(gcc, *common, "-flto", "-DUSE_HAL_DRIVER", "-DR02_VERSION_MINOR=" + str(minor),
         *("-I" + str(folder) for folder in (
             HAL / "Inc", HAL / "Inc/Legacy", USB / "Core/Inc", USB / "Class/CDC/Inc",
             FW / "USB_Device/App", FW / "USB_Device/Target")),
@@ -95,7 +95,7 @@ def main():
     """Parse an explicit compiler path and write the versioned package under artifacts."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm-bin", required=True, type=Path)
-    parser.add_argument("--version-minor", type=int, default=12, choices=range(1, 256), metavar="1..255")
+    parser.add_argument("--version-minor", type=int, default=14, choices=range(1, 256), metavar="1..255")
     args = parser.parse_args()
     out = ROOT / "artifacts/r02-firmware" / ("0." + str(args.version_minor))
     out.mkdir(parents=True, exist_ok=True)

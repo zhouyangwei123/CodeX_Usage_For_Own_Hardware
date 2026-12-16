@@ -8,6 +8,8 @@ bool ink_store(const InkState *s) { kept=*s; return true; }
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include "shelf.h"
 #include <string.h>
 
 static uint8_t image[R02_STARTUP_RECORD_SIZE], saved[R02_IMAGE_SIZE], startup_record[R02_STARTUP_RECORD_SIZE];
@@ -148,6 +150,81 @@ static void verify_static(const char *asset)
     uint8_t crc[4];
     put32(crc, r02_crc32(original, sizeof(original)));
     assert(memcmp(frame + 4, crc, sizeof(crc)) == 0);
+}
+
+extern uint8_t *mock_sd;
+extern uint32_t mock_size;
+extern bool mock_removed;
+static void shelf_test(void)
+{
+    mock_size=131072;
+    mock_sd=calloc(mock_size,512);assert(mock_sd);
+    uint8_t *dir=mock_sd+128*512,*file=mock_sd+136*512;
+    put16(mock_sd+11,512);mock_sd[13]=8;put16(mock_sd+14,32);mock_sd[16]=1;
+    put32(mock_sd+36,96);put32(mock_sd+44,2);
+    memcpy(dir,"R02INK  BIN",11);put32(dir+28,65536*512);put16(dir+26,3);
+    for(unsigned k=3;k<8195;k++)put32(mock_sd+32*512+4*k,k+1);
+    put32(mock_sd+32*512+4*8194,0xfffffff);
+    memcpy(file,"R02INK13",8);put32(file+8,421);
+    uint8_t pack[6*4096]={0},msg[128]={1};
+    for(int i=0;i<4;i++){
+        unsigned index=1+i*10;
+        put32(pack+i*8+4,index);
+        uint8_t *p=pack+index*512;p[0]=83+i;
+        put32(p+5000,r02_crc32(p,5000));
+    }
+    put16(pack+16,3);put16(pack+18,65535);put16(pack+24,2);put16(pack+26,65535);
+    put32(msg+4,0x334b4e49);put32(msg+44,6);put32(msg+48,4);
+    uint32_t sum=0;
+    for(unsigned k=0;k<6;k++)sum=((sum<<1)|(sum>>31))^r02_crc32(pack+4096*k,4096);
+    put32(msg+40,sum);
+    for(unsigned s=0;s<2;s++){
+        msg[0]=1;msg[1]=s;msg[8]=33+s;
+        shelf_request(msg,52,false);assert(frame[4]==0);
+        uint8_t buf[128]={2,s};
+        for(unsigned o=0;o<sizeof(pack);){
+            unsigned n=4096-o%4096;if(n>120)n=120;
+            put32(buf+4,o);memcpy(buf+8,pack+o,n);shelf_request(buf,8+n,false);o+=n;
+            if(o%4096==0)assert(frame[4]==0);
+            if(o==4096){msg[0]=0;shelf_request(msg,4,false);assert(frame[4]==6);}
+        }
+        msg[0]=3;shelf_request(msg,4,false);assert(!frame[4]);
+        msg[0]=0;shelf_request(msg,4,false);assert(frame[4]==0 && frame[10]==33+s);
+    }
+    puts("PASS card double-title upload, unpublished partial package and readback");
+    assert(shelf_draw(0,image) && image[0]==83);
+    assert(shelf_draw(1,image) && shelf_draw(2,image) && image[0]==85);
+    assert(shelf_draw(1,image) && image[0]==86);
+    shelf_close();
+    assert(shelf_draw(0,image) && shelf_draw(2,image) && image[0]==85);
+    assert(shelf_draw(2,image) && image[0]==83);
+    assert(shelf_draw(1,image) && shelf_draw(2,image) && image[0]==86);
+    assert(shelf_draw(1,image) && image[0]==85);
+    file[(1+8190+1)*512+48]^=1;
+    shelf_close();assert(shelf_draw(0,image) && shelf_draw(1,image) && shelf_draw(2,image) && image[0]==86);
+    assert(shelf_draw(2,image) && shelf_draw(1,image) && shelf_post());
+    mock_removed=true;shelf_tick();assert(!shelf_draw(0,image));mock_removed=false;
+    puts("PASS offline A/B, power cycle, independent progress, torn save, eject fallback");
+    /* Place the directory entry in a later root cluster and split the
+       story across a cluster boundary in the middle of a 5,000 byte frame. */
+    memcpy(mock_sd+(128+8198*8)*512,dir,32);memset(dir,0xe5,8*512);
+    put32(mock_sd+32*512+4*2,8200);
+    memcpy(mock_sd+(128+8199*8)*512,file+8*512,8*512);
+    put32(mock_sd+32*512+4*3,8201);put32(mock_sd+32*512+4*8201,5);
+    assert(shelf_draw(0,image) && image[0]==83);
+    shelf_close();
+    puts("PASS chained root directory and fragmented library file");
+    mock_sd[32*512+4*6]=32;
+    msg[0]=0;shelf_request(msg,4,false);assert(frame[4]==4);
+    memset(mock_sd,0,128*512);memset(dir,0,512);
+    memcpy(mock_sd+3,"EXFAT   ",8);mock_sd[108]=9;mock_sd[109]=3;
+    put32(mock_sd+80,32);put32(mock_sd+88,128);put32(mock_sd+96,2);
+    dir[0]=0x85;dir[32]=0xc0;dir[33]=3;dir[35]=10;
+    put32(dir+40,65536*512);put32(dir+52,3);put32(dir+56,65536*512);
+    dir[64]=0xc1;for(unsigned j=0;j<10;j++)dir[66+j*2]="R02INK.BIN"[j];
+    assert(shelf_draw(0,image) && image[0]==83);
+    shelf_close();free(mock_sd);mock_sd=NULL;
+    puts("PASS rejects invalid FAT chain and locates contiguous exFAT");
 }
 
 int main(int argc, char **argv)
@@ -427,6 +504,7 @@ int main(int argc, char **argv)
     puts("PASS 5s mode, 600ms choice, remote revision, feed, restore and background transfer");
     puts("PASS release-based double-click gap, boundary debounce, consumed release, and tick wrap");
     puts("PASS boot hold, double-click recall, single-click return, transfer CRC, startup text and note restore");
+    shelf_test();
     puts("PASS static QR bytes and CRC, offline and online cycles, and one-shot long press");
     return 0;
 }
