@@ -109,6 +109,7 @@ namespace CodexToolsHost.UI
             StartPosition = FormStartPosition.Manual;
             BackColor = Color.FromArgb(22, 27, 36);
             AutoScaleMode = AutoScaleMode.None;
+            AllowDrop = HasInkRail;
             ApplyWindowSize(GetScaledWindowSize());
             MaximizeBox = false;
             MinimizeBox = false;
@@ -146,6 +147,7 @@ namespace CodexToolsHost.UI
             {
                 if (_shutdown || !Visible) return;
                 if (!TopMost) HudDesktopLayer.EnsureAboveDesktop(Handle);
+                if (HasInkRail && InkChanged()) RequestRender();
                 if (IsPaper)
                 {
                     if (UpdatePaperFrame()) RequestRender();
@@ -161,6 +163,7 @@ namespace CodexToolsHost.UI
             if (_antigravity != null) _antigravity.Changed += OnAntigravityQuotaChanged;
             if (_paper != null) _paper.NoteChanged += OnPaperNoteChanged;
             InitializeActivity();
+            InitInk();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -264,6 +267,7 @@ namespace CodexToolsHost.UI
         {
             if (_shutdown) return;
             _shutdown = true;
+            _inkTimer.Stop();
             _animationTimer.Stop();
             _displayTimer.Stop();
             _positionTimer.Stop();
@@ -377,7 +381,9 @@ namespace CodexToolsHost.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button != MouseButtons.Left || _shutdown || IsPaper) return;
+            if (e.Button != MouseButtons.Left || _shutdown) return;
+            if (HasInkRail && InkMouseUp(e.Location)) return;
+            if (IsPaper) return;
             if (_usage != null && ToggleHitClient().Contains(e.Location))
             { ToggleChart(); return; }
             Rectangle refresh = RefreshHitClient();
@@ -420,7 +426,7 @@ namespace CodexToolsHost.UI
             {
                 /* HTCAPTION 用于拖动，但不能把双击转成系统最大化/全屏动作。 */
                 if (!_shutdown && IsPaper &&
-                    PaperHudRenderer.PanelBounds(ClientSize).Contains(PointToClient(ScreenPoint(message.LParam))))
+                    PaperHudRenderer.PanelBounds(ContentSize).Contains(PointToClient(ScreenPoint(message.LParam))))
                 {
                     Action openEditor = IsShowingPaperNote() ? PaperNoteEditRequested : PaperStartupOrReceiptRequested;
                     if (openEditor != null) openEditor();
@@ -430,6 +436,8 @@ namespace CodexToolsHost.UI
             }
             if (message.Msg == WM_NCHITTEST)
             {
+                if (HasInkRail && InkButton(PointToClient(ScreenPoint(message.LParam))) >= 0)
+                { message.Result = (IntPtr)HTCLIENT; return; }
                 if (IsPaper)
                 {
                     message.Result = (IntPtr)HTCAPTION;
@@ -466,6 +474,7 @@ namespace CodexToolsHost.UI
                 BeginShutdown();
                 _animationTimer.Dispose();
                 _displayTimer.Dispose();
+                _inkTimer.Dispose();
                 _positionTimer.Dispose();
                 _activityTimer.Dispose();
                 _apiFont.Dispose();
@@ -645,6 +654,12 @@ namespace CodexToolsHost.UI
 
         private Size GetScaledWindowSize()
         {
+            var content = GetContentSize();
+            return new Size(content.Width + (HasInkRail ? RailWidth : 0), content.Height);
+        }
+
+        private Size GetContentSize()
+        {
             Size canonical = CanonicalWindowSize();
             if (IsPaper) return canonical;
             if (IsPixel && _bridge.UsesPaper)
@@ -695,7 +710,7 @@ namespace CodexToolsHost.UI
         private Rectangle ScaleToClient(Rectangle canonical)
         {
             Size standard = CanonicalWindowSize();
-            float sx = ClientSize.Width / (float)standard.Width;
+            float sx = ContentSize.Width / (float)standard.Width;
             float sy = ClientSize.Height / (float)standard.Height;
             return Rectangle.FromLTRB(
                 (int)Math.Round(canonical.Left * sx),
@@ -741,20 +756,26 @@ namespace CodexToolsHost.UI
         // Caller owns the returned bitmap; rendering never creates a native window.
         internal Bitmap RenderFrame()
         {
+            if (!HasInkRail) return RenderContent();
+            using (var content = RenderContent()) return InkCompose(content);
+        }
+
+        private Bitmap RenderContent()
+        {
             var gemini = ShowsGemini ? _antigravity.Current : null;
             if (IsPaper)
-                return PaperHudRenderer.Render(ClientSize, _paperFrame == null ? null : _paperFrame.Pixels, _paperMessage, _snapshot, gemini);
+                return PaperHudRenderer.Render(ContentSize, _paperFrame == null ? null : _paperFrame.Pixels, _paperMessage, _snapshot, gemini);
             var scope = AppConfig.NormalizeUsageScope(_config.UsageDisplayScope);
             var usageFrame = _bridge.GetOledUsage(scope == "account");
-            if (IsPixel) return OledPixelRenderer.RenderLive(ClientSize, usageFrame, _bridge.PcMetrics, _config.QuotaHudChartExpanded,
+            if (IsPixel) return OledPixelRenderer.RenderLive(ContentSize, usageFrame, _bridge.PcMetrics, _config.QuotaHudChartExpanded,
                 _usage == null ? null : _usage.Report.TokenSpeed, ShowsGemini ? AntigravityQuota.FormatHudWindows(gemini, true) : null);
             var accountSource = _source as IAccountUsageSource;
-            if (_usage != null) return _renderer.RenderUsageFrame(ClientSize, _snapshot, _config.QuotaHudStyle,
+            if (_usage != null) return _renderer.RenderUsageFrame(ContentSize, _snapshot, _config.QuotaHudStyle,
                 _animationAngle, _refreshing, _apiDisplayText, _networkDisplayText,
                 _apiStale, _apiAvailable || _apiUnlimited, _apiIsOpenCodeGo, UsesOpaqueFallback,
                 _activitySnapshot, _config.QuotaHudChartExpanded, usageFrame, accountSource == null ? null : accountSource.AccountUsage,
                 ShowsGemini ? AntigravityQuota.FormatHudWindows(gemini, false) : null);
-            return _renderer.RenderFrame(ClientSize, _snapshot, _config.QuotaHudStyle,
+            return _renderer.RenderFrame(ContentSize, _snapshot, _config.QuotaHudStyle,
                 _animationAngle, _refreshing, _apiDisplayText, _networkDisplayText,
                 _apiStale, _apiAvailable || _apiUnlimited, _apiIsOpenCodeGo, UsesOpaqueFallback);
         }
@@ -774,6 +795,7 @@ namespace CodexToolsHost.UI
 
         private bool IsShowingPaperNote()
         {
+            if (ShowGameUsage) return false;
             if (!_config.PaperHudFollowBoard) return true;
             if (_paper == null || !_paper.IsReady) return false;
             PaperStatus status = _paper.Status;
@@ -785,7 +807,14 @@ namespace CodexToolsHost.UI
         {
             PaperFrame frame;
             string message;
-            if (_config.PaperHudFollowBoard)
+            if (ShowGameUsage)
+            {
+                var pixels=PaperRender.TokenDetail(_paper.Usage,DateTimeOffset.Now);
+                uint crc=PaperClient.Crc32(pixels);
+                if (_paperFrame!=null && _paperFrame.Crc==crc) return false;
+                frame=new PaperFrame(pixels,crc); message=null;
+            }
+            else if (_config.PaperHudFollowBoard)
             {
                 bool ready = _paper.IsReady;
                 if (ready) _paper.QueryStatus();
@@ -853,7 +882,7 @@ namespace CodexToolsHost.UI
             _animationTimer.Enabled = presented && !IsPaper && _refreshing;
             _activityTimer.Enabled = presented && !IsPaper && _usage != null;
             OpenCodeGoQuotaSnapshot go = _openCodeGoSource == null ? null : _openCodeGoSource.Quota;
-            _displayTimer.Enabled = presented && (IsPaper || !TopMost || (_apiIsOpenCodeGo && go != null
+            _displayTimer.Enabled = presented && (HasInkRail || IsPaper || !TopMost || (_apiIsOpenCodeGo && go != null
                 && go.Rolling.ResetsAt.HasValue && go.Rolling.ResetsAt.Value > DateTimeOffset.UtcNow));
         }
     }

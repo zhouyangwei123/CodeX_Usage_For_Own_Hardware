@@ -1,4 +1,8 @@
 #include "paper.h"
+#include "ink.h"
+static InkState kept;
+bool ink_load(InkState *s) { *s=kept; return true; }
+bool ink_store(const InkState *s) { kept=*s; return true; }
 #include "protocol.h"
 #include <assert.h>
 #include <stdbool.h>
@@ -306,20 +310,22 @@ int main(int argc, char **argv)
     r02_pages_key(true, 8599);
     assert(!r02_pages_take_long_press());
     r02_pages_key(true, 8600);
-    assert(r02_pages_take_long_press() && !r02_pages_take_long_press());
+    assert(!r02_pages_take_long_press());
     r02_pages_key(true, 8900);
     assert(!r02_pages_take_long_press());
     r02_pages_key(false, 9000);
     r02_pages_key(false, 9025);
+    assert(r02_pages_take_long_press() && !r02_pages_take_long_press());
     r02_pages_key(false, 9500);
     expect_status(0, 0, 31);
     click(9600);
     r02_pages_key(true, 9800);
     r02_pages_key(true, 9825);
     r02_pages_key(true, 11800);
-    assert(r02_pages_take_long_press());
+    assert(!r02_pages_take_long_press());
     r02_pages_key(false, 11850);
     r02_pages_key(false, 11875);
+    assert(r02_pages_take_long_press());
     r02_pages_key(false, 12300);
     expect_status(0, 0, 31);
     r02_pages_set_reader(true);
@@ -342,6 +348,40 @@ int main(int argc, char **argv)
     click(200);
     r02_pages_poll(300, idle);
     expect_status(3, 3, 29);
+    /* >5s chooses the game once; crossing 2s must not request a USB reset. */
+    r02_pages_key(true,2000);r02_pages_key(true,2025);r02_pages_key(true,4000);
+    assert(!r02_pages_take_long_press());
+    r02_pages_key(true,6999);r02_pages_message(MSG_INK_CTRL,NULL,0);assert(frame[1]==0);
+    r02_pages_key(true,7000);r02_pages_key(true,7625);
+    r02_pages_key(false,7700);r02_pages_key(false,7725);
+    assert(!r02_pages_take_long_press());
+    r02_pages_poll(7800,idle);r02_pages_message(MSG_INK_CTRL,NULL,0);
+    assert(type==MSG_INK_STATE && frame[1]==1 && frame[3]==0);
+    int held_draws=draws;
+    uint8_t cmd[]={1,0,frame[7],frame[8]};
+    r02_pages_message(MSG_INK_CTRL,cmd,4);r02_pages_poll(8000,idle);
+    r02_pages_message(MSG_INK_CTRL,cmd,4); /* delayed duplicate */
+    assert(frame[3]==2 && draws==held_draws+1);
+    click(8200);r02_pages_poll(8400,idle);assert(kept.room==3);
+    r02_pages_key(true,8500);r02_pages_key(true,8530);
+    r02_pages_key(false,9100);r02_pages_key(false,9130);
+    r02_pages_poll(9200,idle);
+    assert(kept.room==6 && kept.cards==2);
+    uint8_t pet[]={2,4,0,0};
+    r02_pages_message(MSG_INK_CTRL,pet,4);r02_pages_poll(9300,idle);
+    assert(kept.item==4);
+    held_draws=draws;
+    assert(send_image(2,1,crc,R02_IMAGE_SIZE)==0);
+    r02_pages_poll(9450,idle);assert(draws==held_draws);
+    expect_status(3,3,29);
+    r02_pages_key(true,9500);r02_pages_key(true,9530);
+    r02_pages_key(false,14501);r02_pages_key(false,14531);
+    r02_pages_poll(14600,idle);assert(!r02_pages_take_long_press());
+    assert(draws==held_draws+1);
+    expect_status(3,3,29);
+    r02_pages_init();r02_pages_message(MSG_INK_CTRL,NULL,0);
+    assert(frame[3]==6 && frame[5]==4 && frame[1]==0);
+    puts("PASS 5s mode, 600ms choice, remote revision, feed, restore and background transfer");
     puts("PASS release-based double-click gap, boundary debounce, consumed release, and tick wrap");
     puts("PASS boot hold, double-click recall, single-click return, transfer CRC, startup text and note restore");
     puts("PASS static QR bytes and CRC, offline and online cycles, and one-shot long press");

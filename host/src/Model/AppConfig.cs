@@ -102,6 +102,7 @@ namespace CodexToolsHost.Model
             PaperNoteAutoNumber = true;
             QuotaHudChartExpanded = true;
             UsageDisplayScope = "local";
+            PaperGameUsage = true;
             ExcludeCachedInput = true;
             UpdateChecksEnabled = true;
             QuotaHudX = null;
@@ -161,6 +162,7 @@ namespace CodexToolsHost.Model
         public double QuotaHudOpacity { get; set; }
         public bool QuotaHudTopMost { get; set; }
         public string QuotaHudStyle { get; set; }
+        public bool PaperGameUsage { get; set; }
         public bool PaperHudFollowBoard { get; set; }
         public int PaperHudSizePixels { get; set; }
         public bool PaperShowQuotaReset { get; set; }
@@ -331,6 +333,7 @@ namespace CodexToolsHost.Model
             if (_paperProfile)
             {
                 PaperHudSizePixels = NormalizePaperHudSize(PaperHudSizePixels);
+                values["paperGameUsage"] = PaperGameUsage;
                 values["paperHudFollowBoard"] = PaperHudFollowBoard;
                 values["paperHudSizePixels"] = PaperHudSizePixels;
                 values["paperShowQuotaReset"] = PaperShowQuotaReset;
@@ -496,6 +499,7 @@ namespace CodexToolsHost.Model
             if (!_paperProfile && QuotaHudStyle == "paper") QuotaHudStyle = "pixel";
             if (_paperProfile)
             {
+                PaperGameUsage = ReadBool(values, "paperGameUsage") ?? true;
                 PaperHudFollowBoard = ReadBool(values, "paperHudFollowBoard") ?? false;
                 PaperHudSizePixels = NormalizePaperHudSize(ReadInt(values, "paperHudSizePixels") ?? PaperHudSizePixels);
                 PaperShowQuotaReset = ReadBool(values, "paperShowQuotaReset") ?? true;

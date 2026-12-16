@@ -193,6 +193,7 @@ internal static class PaperHostTests
 
         try
         {
+            CheckInkBridge(info, args[0]);
             CheckStatisticsStartup(info, Path.Combine(args[0], "startup-fixture"), false);
             CheckStatisticsStartup(info, Path.Combine(args[0], "startup-fixture"), true);
             CheckOfflineNotePersistence(info, args[0]);
@@ -835,6 +836,44 @@ internal static class PaperHostTests
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int sqlite3_close(IntPtr db);
 
+    private static void CheckInkBridge(byte[] info,string path)
+    {
+        byte[] inkInfo=(byte[])info.Clone();inkInfo[36]=3;inkInfo[1]=10;
+        Check(!R02DeviceInfo.Parse(info).SupportsInkPost && R02DeviceInfo.Parse(inkInfo).SupportsInkPost,
+            "INFO bit 1 gates Ink Post on new devices only");
+        var config=AppConfig.CreateDefault();
+        var codex=new DelayedQuotaSource();codex.FinishRefresh();
+        using(var link=new SimulatedPaperLink())
+        using(var usage=new LocalUsageService(path))
+        using(var bridge=MockPaperBridge(config,link,codex))
+        using(var sync=new PaperSync(bridge,usage,null,config,null))
+        {
+            bridge.Start();link.EmitInfo(info);
+            var select=typeof(PaperSync).GetMethod("SelectInk",BindingFlags.Instance|BindingFlags.NonPublic);
+            var tick=typeof(PaperSync).GetMethod("PollInk",BindingFlags.Instance|BindingFlags.NonPublic);
+            var feed=typeof(PaperSync).GetMethod("Feed",BindingFlags.Instance|BindingFlags.NonPublic);
+            var next=typeof(PaperSync).GetField("_nextInk",BindingFlags.Instance|BindingFlags.NonPublic);
+            tick.Invoke(sync,null);select.Invoke(sync,new object[]{0});
+            Check(link.InkBytes==null,"old hardware receives no new commands");
+            link.EmitInfo(inkInfo);
+            tick.Invoke(sync,null);
+            Check(link.InkBytes!=null && link.InkBytes[0]==0,"new hardware receives game query");
+            byte[] state={1,1,0,2,0,0,0,42,1,0};
+            link.GameState(state);
+            select.Invoke(sync,new object[]{1});
+            Check(link.InkBytes.SequenceEqual(new byte[]{1,1,42,1}),"B includes board revision");
+            state[2]=1;link.GameState(state);
+            select.Invoke(sync,new object[]{0});
+            Check(link.InkBytes[1]==1,"busy board does not accept another choice");
+            state[1]=state[2]=0;link.GameState(state);
+            feed.Invoke(sync,new object[]{(byte)4});next.SetValue(sync,DateTime.MinValue);tick.Invoke(sync,null);
+            Check(link.InkBytes.SequenceEqual(new byte[]{2,4,0,0}),"feed transmits category only while game not shown");
+            state[5]=4;link.GameState(state);
+            SetUsageDay(usage,DateTimeOffset.Now,0);next.SetValue(sync,DateTime.MinValue);tick.Invoke(sync,null);
+            Check(link.InkBytes.SequenceEqual(new byte[]{3,2,0,0}),"net work threshold equips star form");
+        }
+    }
+
     private static void CheckStatisticsStartup(byte[] info, string usageHome, bool retry)
     {
         Directory.CreateDirectory(Path.Combine(usageHome, "sessions"));
@@ -1332,6 +1371,8 @@ internal static class PaperHostTests
             if (receiver != null) receiver(FrameCodec.MsgPaperStatus, status);
         }
 
+        public byte[] InkBytes;
+        public void GameState(byte[] data){FrameReceived(FrameCodec.MsgInkState,data);}
         public void EmitInfo(byte[] info)
         {
             var receiver = FrameReceived;
@@ -1340,6 +1381,7 @@ internal static class PaperHostTests
 
         public bool Send(byte type, byte[] bytes)
         {
+            if(type==FrameCodec.MsgInkCtrl){InkBytes=bytes;return true;}
             if (type == FrameCodec.MsgStatus)
             {
                 Volatile.Write(ref lastStatusState, bytes[0]);

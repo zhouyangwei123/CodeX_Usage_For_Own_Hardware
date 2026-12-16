@@ -12,6 +12,7 @@ namespace CodexToolsHost.Protocol
         public string Serial { get; private set; }
         public string Version { get; private set; }
         public byte PageProtocol { get; private set; }
+        public bool SupportsInkPost { get; private set; }
         public bool SupportsStartupPage { get; private set; }
 
         public static R02DeviceInfo Parse(byte[] payload)
@@ -25,6 +26,7 @@ namespace CodexToolsHost.Protocol
                 Serial = serial.ToUpperInvariant(),
                 Version = payload[0] + "." + payload[1],
                 PageProtocol = payload[5],
+                SupportsInkPost = payload.Length >= 37 && (payload[36] & 2) != 0,
                 SupportsStartupPage = payload.Length >= 37 && (payload[36] & 1) != 0
             };
         }

@@ -36,6 +36,7 @@
 #define MSG_PAPER_END    0x22
 #define MSG_PAPER_QUERY  0x23
 #define MSG_PAPER_STARTUP_QUERY 0x24
+#define MSG_INK_CTRL 0x25
 
 /* 设备 -> 主机 */
 #define MSG_INFO         0x81
@@ -45,6 +46,7 @@
 #define MSG_PONG         0x85
 #define MSG_PAPER_STATUS 0x86
 #define MSG_PAPER_STARTUP_TEXT 0x87
+#define MSG_INK_STATE 0x88
 
 void protocol_init(void);
 void protocol_rx_byte(uint8_t b);

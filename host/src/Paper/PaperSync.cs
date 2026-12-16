@@ -83,6 +83,7 @@ namespace CodexToolsHost.Paper
                     EodCheckPeriodMs, EodCheckPeriodMs);
             }
             _timer = new Timer(_ => Observe(RefreshStatistics()), null, Timeout.Infinite, Timeout.Infinite);
+            OpenInk(profileDirectory);
             _usage.Changed += OnUsageScanChanged;
             _bridge.PaperIdentified += OnIdentification;
             _bridge.Codex.Changed += OnQuotaChanged;
@@ -138,7 +139,7 @@ namespace CodexToolsHost.Paper
                         frame = _note.Frame;
                 }
             }
-            if (frame != null && frame.Crc == status.RenderedCrc)
+            if (frame != null && (frame.Crc == status.RenderedCrc || PlayingInk))
             {
                 message = null;
                 return frame;
@@ -388,6 +389,7 @@ namespace CodexToolsHost.Paper
         private bool _waitingForIndex;
         private void OnUsageScanChanged()
         {
+            PollInk();
             bool waiting = _usage.Report.FilesPending > 0;
             if (_waitingForIndex && !waiting) QueueUsageUpdate();
             _waitingForIndex = waiting;

@@ -136,3 +136,89 @@ bool r02_memo_load(uint8_t *data) { return load(&note, data); }
 bool r02_memo_store(const uint8_t *data) { return store(&note, data); }
 bool r02_startup_load(uint8_t *data) { return load(&startup, data); }
 bool r02_startup_store(const uint8_t *data) { return store(&startup, data); }
+
+/* Ink Post uses the two pages immediately below the existing journals.
+ * 128 append-only records per page. Commit the CRC + sequence last.
+ * Never erase a page whose first record has no Ink Post signature. */
+#include "ink.h"
+#define INK_PAGE 50u
+#define INK_RECORDS (PAGE_SIZE / 16u)
+#define INK_MAGIC 0x4b490000u
+_Static_assert(INK_PAGE+2u <= STARTUP_FIRST_PAGE, "ink journal overlap");
+static bool ink_available;
+static int ink_last;
+static uint16_t ink_seq;
+static uint32_t ink_addr(unsigned i) { return BANK2_BASE + INK_PAGE * PAGE_SIZE + i * 16u; }
+static bool ink_read(unsigned i, InkState *s, uint16_t *seq)
+{
+    volatile const uint64_t *p = (volatile const uint64_t *)(uintptr_t)ink_addr(i);
+    unreadable=false; reading=true; __DSB();
+    uint64_t mark=p[1], raw=p[0];
+    __DSB(); reading=false;
+    if (unreadable || ((uint32_t)mark & 0xffff0000u)!=INK_MAGIC ||
+        ((uint32_t)(mark>>32) ^ (uint32_t)mark)!=r02_crc32((uint8_t *)&raw,8)) return false;
+    memcpy(s,&raw,8); *seq=(uint16_t)mark;
+    return true;
+}
+bool ink_load(InkState *s)
+{
+    ink_available=false;
+    ink_last=-1;
+    ink_seq=0;
+    if (!compatible_flash()) return false;
+    for (unsigned i=0;i<INK_RECORDS*2u;i++){
+        InkState test; uint16_t seq;
+        if(ink_read(i,&test,&seq) && (ink_last<0 || (int16_t)(seq-ink_seq)>0)){
+            ink_last=(int)i; ink_seq=seq; *s=test;
+        }
+    }
+    /* Refuse to allocate into a previously populated, unfamiliar region. */
+    if (ink_last<0) {
+        unreadable=false; reading=true; __DSB();
+        for (unsigned i=0;i<INK_RECORDS*2u;i++) {
+            const volatile uint64_t *p=(const volatile uint64_t *)(uintptr_t)ink_addr(i);
+            if (p[0]!=UINT64_MAX || p[1]!=UINT64_MAX || unreadable) {
+                reading=false;
+                return false;
+            }
+        }
+        __DSB(); reading=false;
+    }
+    ink_available=true;
+    return ink_last>=0;
+}
+bool ink_store(const InkState *s)
+{
+    if (!ink_available || !compatible_flash()) return false;
+    unsigned i=(ink_last+1)%(2u*INK_RECORDS);
+    bool erase=false;
+    for (unsigned n=0;n<2*INK_RECORDS;n++){
+        if((int)i==ink_last) return false;
+        const volatile uint64_t *p=(const volatile uint64_t *)(uintptr_t)ink_addr(i);
+        unreadable=false; reading=true; __DSB();
+        bool blank=(p[0]==UINT64_MAX && p[1]==UINT64_MAX);
+        __DSB(); reading=false;
+        if(!unreadable && blank) break;
+        if(!(i%INK_RECORDS) && ink_last>=0 && i/INK_RECORDS!=(unsigned)ink_last/INK_RECORDS){
+            InkState old; uint16_t seq;
+            if(ink_read(i,&old,&seq)){erase=true;break;}
+        }
+        i=(i+1)%(2u*INK_RECORDS);
+        if(n+1==2*INK_RECORDS)return false;
+    }
+    if(HAL_FLASH_Unlock()!=HAL_OK) return false;
+    __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_SR_ERRORS);
+    uint32_t addr=ink_addr(i), mark=INK_MAGIC|(uint16_t)(ink_seq+1u), failed;
+    uint64_t raw, commit=((uint64_t)(r02_crc32((const uint8_t *)s,8)^mark)<<32)|mark;
+    memcpy(&raw,s,8);
+    FLASH_EraseInitTypeDef job={.TypeErase=FLASH_TYPEERASE_PAGES,.Banks=FLASH_BANK_2,
+        .Page=INK_PAGE+i/INK_RECORDS,.NbPages=1};
+    bool ok=(!erase || HAL_FLASHEx_Erase(&job,&failed)==HAL_OK)
+        && HAL_FLASH_Program(FLASH_TYPEPROGRAM_DOUBLEWORD,addr,raw)==HAL_OK
+        && HAL_FLASH_Program(FLASH_TYPEPROGRAM_DOUBLEWORD,addr+8,commit)==HAL_OK;
+    HAL_FLASH_Lock();
+    InkState check; uint16_t seq;
+    if(!ok||!ink_read(i,&check,&seq)||seq!=(uint16_t)mark||memcmp(s,&check,8))return false;
+    ink_last=(int)i; ink_seq=seq;
+    return true;
+}

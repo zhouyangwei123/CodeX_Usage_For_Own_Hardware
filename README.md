@@ -1,5 +1,7 @@
 # CodeX Usage (R0.2 墨水屏版)
 
+[失物邮局开发版说明](docs/R02-INKPOST-DEV.md) · 上位机 0.6.19 和 App 0.10，含 Windows 固件模拟器。尚未实板验收。
+
 [上位机 0.6.18 使用说明](docs/R02-HOST-0.6.18.md) · 压缩日志、逐响应去重、缓存统计切换及 Codex 用量明细页。
 
 > **分支说明**：默认分支 `main` 现已全面切换为 **R0.2 墨水屏上位机 + STM32G474CCT6 嵌入式固件（App 0.8 / Boot 1.0）**。旧款 128×64 OLED 硬件版本已归档至 [v0.6.3 Release](https://github.com/zhouyangwei123/CodeX_Usage_For_Own_Hardware/releases/tag/v0.6.3) 与 `feat/account-oled-pixel-20261023` 分支，后续不再维护。

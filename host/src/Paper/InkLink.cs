@@ -1,0 +1,113 @@
+using System;
+using System.IO;
+using System.Linq;
+using CodexToolsHost.Usage;
+
+namespace CodexToolsHost.Paper
+{
+    internal sealed class InkStatus
+    {
+        internal readonly bool Playing, Busy, SaveFailed;
+        internal readonly byte Item, Form, Room, Chapter;
+        internal readonly ushort Revision;
+        internal readonly DateTime Received = DateTime.UtcNow;
+        internal InkStatus(byte[] bytes)
+        {
+            Playing=bytes[1]!=0; Busy=bytes[2]!=0;
+            Room=bytes[3]; Chapter=bytes[4]; Item=bytes[5]; Form=bytes[6];
+            Revision=BitConverter.ToUInt16(bytes,7); SaveFailed=bytes[9]!=0;
+        }
+    }
+    public sealed partial class PaperSync
+    {
+        private readonly object _inkGate = new object();
+        private DateTime _nextInk;
+        private string _foodFile;
+        private byte _food;
+        private bool InkReady
+        {
+            get
+            {
+                var board=_bridge.PaperIdentity;
+                return !_disposed && board!=null && board.SupportsInkPost && _bridge.CanSyncPaper;
+            }
+        }
+        internal InkStatus CurrentInk
+        {
+            get
+            {
+                var ink=InkReady ? _bridge.Paper.Ink : null;
+                return ink!=null && DateTime.UtcNow-ink.Received<TimeSpan.FromSeconds(5) ? ink : null;
+            }
+        }
+        internal bool PlayingInk { get { var ink=CurrentInk; return ink!=null && ink.Playing; } }
+        internal string SelectInk(int button)
+        {
+            if (!InkReady) return "需连接 R0.2 App 0.10";
+            var ink=CurrentInk;
+            if (ink==null) return "等待设备响应";
+            if (!ink.Playing) return "长按侧键 5 秒进入游戏";
+            if (ink.Busy) return "墨水屏刷新中";
+            return _bridge.Paper.InkCommand(1,(byte)button,ink.Revision) ? (button==0?"A":"B") : "连接已断开";
+        }
+        private void OpenInk(string profile)
+        {
+            if (String.IsNullOrEmpty(profile)) return;
+            _foodFile=Path.Combine(profile,"ink-item.bin");
+            try
+            {
+                if (!File.Exists(_foodFile)) return;
+                using(var stream=File.OpenRead(_foodFile))
+                {
+                    int kind=stream.ReadByte();
+                    if (kind>=1 && kind<=5) _food=(byte)kind;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        // There is one equipped item. Keep only its category, no paths or file metadata.
+        internal bool Feed(byte kind)
+        {
+            if(kind<1 || kind>5) throw new ArgumentOutOfRangeException("kind");
+            lock(_inkGate)
+            {
+                _food=kind;
+                try
+                {
+                    if(_foodFile!=null)File.WriteAllBytes(_foodFile,new[]{kind});
+                }
+                catch(IOException) {return false;}
+                catch(UnauthorizedAccessException) {return false;}
+                return true;
+            }
+        }
+        internal static byte FormFor(UsageReport report)
+        {
+            if(report==null || report.ScanFailed || report.IsImported || report.FilesPending>0) return 0;
+            decimal net=report.Rows.Where(r=>r.Day.Date==DateTime.Today).Sum(r=>
+                (decimal)r.InputTokens+r.OutputTokens-(report.ExcludesCache?0:r.CachedInputTokens));
+            return (byte)(net>=150000?2:net>=30000?1:0);
+        }
+        private void PollInk()
+        {
+            if(!InkReady || DateTime.UtcNow<_nextInk)return;
+            _nextInk=DateTime.UtcNow.AddSeconds(1);
+            var ink=CurrentInk;
+            if(ink!=null && !ink.Busy && !ink.SaveFailed)
+            {
+                lock(_inkGate)
+                {
+                    if(_food!=0 && _food!=ink.Item)
+                    {
+                        _bridge.Paper.InkCommand(2,_food,0);
+                        return;
+                    }
+                }
+                byte form=FormFor(_usage.Report);
+                if(form>ink.Form){_bridge.Paper.InkCommand(3,form,0);return;}
+            }
+            _bridge.Paper.InkCommand(0,0,0);
+        }
+    }
+}

@@ -115,6 +115,13 @@ namespace CodexToolsHost.UI
                 hudOptions.DropDownItems.AddRange(new ToolStripItem[] {
                     _quotaHudStyleItem, _quotaHudSizeItem, _paperHudSizeItem, _quotaHudOpacityItem,
                     _quotaHudTopMostItem, _quotaHudChartItem });
+                var gameUsage = new ToolStripMenuItem("游戏时同步墨水屏浮窗显示用量") {
+                    Checked = _config.PaperGameUsage, CheckOnClick = true };
+                gameUsage.CheckedChanged += delegate {
+                    _config.PaperGameUsage = gameUsage.Checked;
+                    SaveConfigQuietly(); SyncSettingsHud();
+                };
+                hudOptions.DropDownItems.Add(gameUsage);
                 menu.Items.AddRange(new ToolStripItem[] {
                     _statusItem, new ToolStripSeparator(), settingsItem, refreshItem, _quotaHudItem,
                     hudOptions, usageSource, new ToolStripSeparator(), _updateItem, exitItem });

@@ -14,6 +14,8 @@ enum {
 };
 
 static uint16_t phase;
+static volatile uint8_t hold;
+void r02_led_hold(uint8_t mode) { hold = mode; }
 /* Main publishes the mode and remaining time in a single store. SysTick ticks the lease. */
 static volatile uint16_t status_timer;
 static volatile r02_led_reader_mode reader_mode;
@@ -41,6 +43,10 @@ uint16_t r02_led_step_ms(void)
         waiting = reader == R02_LED_READER_WARNING;
     }
 
+    if (hold && reader == R02_LED_READER_OFF) {
+        if (hold == 1) return R02_LED_PWM_COUNTS;
+        waiting = false; active = true;
+    }
     /* Keep the waveform phase when the host refreshes status or changes speed. */
     phase += active && !waiting ? FULL_PHASE / WORKING_PERIOD_MS : 1;
     if (phase >= FULL_PHASE) phase -= FULL_PHASE;

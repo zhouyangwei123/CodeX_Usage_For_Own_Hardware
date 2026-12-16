@@ -52,6 +52,13 @@ namespace CodexToolsHost.Paper
         private int _startupRevision;
         private bool _disposed;
         private PaperStatus _status;
+        private InkStatus _ink;
+        internal InkStatus Ink { get { lock(_response) return _ink; } }
+        internal bool InkCommand(byte op, byte value, ushort revision)
+        {
+            return _ready() && _link.Send(FrameCodec.MsgInkCtrl, new byte[] {
+                op, value, (byte)revision, (byte)(revision >> 8) });
+        }
         private PaperStartupState _startup;
 
         public PaperClient(IDeviceLink link, Func<bool> ready = null)
@@ -212,7 +219,10 @@ namespace CodexToolsHost.Paper
             lock (_response)
             {
                 if (_disposed) return;
-                if (type == FrameCodec.MsgPaperStatus && data.Length == 8)
+                if (type == FrameCodec.MsgInkState && data.Length == 10 && data[0] == 1 &&
+                    data[1] <= 1 && data[2] <= 1 && data[3] < 42 && data[4] < 8 && data[5] <= 5 && data[6] <= 2)
+                    _ink = new InkStatus(data);
+                else if (type == FrameCodec.MsgPaperStatus && data.Length == 8)
                     _status = new PaperStatus(data);
                 else if (type == FrameCodec.MsgPaperStartupText && data.Length >= 4 &&
                          data.Length <= 4 + PaperRender.StartupTextMaxBytes)
@@ -248,6 +258,7 @@ namespace CodexToolsHost.Paper
             lock (_response)
             {
                 ++_connection;
+                _ink = null;
                 _status = null;
                 _startup = null;
                 _wantedType = 0;

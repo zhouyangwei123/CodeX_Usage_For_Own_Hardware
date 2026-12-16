@@ -437,8 +437,8 @@ internal static class PaperUiTest
 
     private static bool FooterChanged(Bitmap first, Bitmap second)
     {
-        for (int y = first.Width + 4; y < first.Height; y++)
-            for (int x = 12; x < first.Width - 12; x++)
+        for (int y = first.Height - 38; y < first.Height; y++)
+            for (int x = 12; x < first.Height - 42 - 12; x++)
                 if (first.GetPixel(x, y).ToArgb() != second.GetPixel(x, y).ToArgb()) return true;
         return false;
     }
@@ -597,6 +597,7 @@ internal static class PaperUiTest
 
             SetQuotaExample(bridge);
             RenderNativeHud(hud, "desktop-note.png", output, new Size(204, 246), false);
+            CheckInkHud(hud, output);
             var paperField = typeof(QuotaHudForm).GetField("_paperFrame", Instance).GetValue(hud);
             if (paperField == null || !(paperField.GetType().GetField("Pixels", Instance).GetValue(paperField) as byte[]).SequenceEqual(pixels))
                 throw new Exception("The fixed note did not keep its original pixels offline");
@@ -786,6 +787,36 @@ internal static class PaperUiTest
         Console.WriteLine("PASS asynchronous Gemini query repaints the visible desktop quota strip");
     }
 
+    private static void CheckInkHud(QuotaHudForm hud, string output)
+    {
+        Type t=typeof(QuotaHudForm);
+        if(!hud.AllowDrop) throw new Exception("FileDrop not registered");
+        for(int n=0;n<2;n++)
+        {
+            Rectangle r=(Rectangle)t.GetMethod("InkBounds",Instance).Invoke(hud,new object[]{n});
+            Point p=hud.PointToScreen(new Point(r.Left+4,r.Top+7));
+            if(SendMessage(hud.Handle,0x84,IntPtr.Zero,(IntPtr)((p.X&65535)|((p.Y&65535)<<16))).ToInt32()!=1)
+                throw new Exception("A/B hit test intercepted as window dragging");
+        }
+        var fake=new DataObject();
+        string path=Path.Combine(output,"模拟文件.txt");
+        File.WriteAllText(path,"virtual test");
+        fake.SetData(DataFormats.FileDrop,false,new[]{path});
+        var point=hud.PointToScreen(new Point(102,102));
+        var evt=new DragEventArgs(fake,8,point.X,point.Y,DragDropEffects.Copy|DragDropEffects.Move,DragDropEffects.None);
+        t.GetMethod("OnDragEnter",Instance).Invoke(hud,new object[]{evt});
+        if(evt.Effect!=DragDropEffects.Copy)throw new Exception("Bad drop target");
+        using(var bitmap=(Bitmap)t.GetMethod("RenderFrame",Instance).Invoke(hud,null))
+            bitmap.Save(Path.Combine(output,"ink-vortex.png"),ImageFormat.Png);
+        t.GetMethod("OnDragDrop",Instance).Invoke(hud,new object[]{evt});
+        Application.DoEvents();
+        if(!File.Exists(path) || File.ReadAllText(path)!="virtual test") throw new Exception("Virtual feed modified file");
+        t.GetField("_anim",Instance).SetValue(hud,0);
+        t.GetField("_notice",Instance).SetValue(hud,null);
+        t.GetMethod("RequestRender",Instance).Invoke(hud,null);
+        Console.WriteLine("PASS A/B hit-test, FileDrop overlay, copy-only feedback and virtual feed preserves file");
+    }
+
     private static void DoubleClickCaption(QuotaHudForm hud, int y = 16)
     {
         const int NonClientLeftDoubleClick = 0x00a3;
@@ -804,6 +835,7 @@ internal static class PaperUiTest
         hud.Show();
         Application.DoEvents();
         byte opacity = (byte)typeof(QuotaHudForm).GetProperty("EffectiveOpacityAlpha", Instance).GetValue(hud, null);
+        expected.Width += 28; // permanent A/B rail beyond unchanged content
         if (hud.ClientSize != expected || opacity != 128 || (GetWindowLong(hud.Handle, -20) & 0x80000) == 0)
         {
             throw new Exception("Native HUD differs: " + hud.Text + ", client " + hud.ClientSize +
