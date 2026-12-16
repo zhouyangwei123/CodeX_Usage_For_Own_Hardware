@@ -11,7 +11,7 @@
 #include <string.h>
 
 #ifndef R02_VERSION_MINOR
-#define R02_VERSION_MINOR 18u
+#define R02_VERSION_MINOR 19u
 #endif
 
 __attribute__((section(".image_header"), used))

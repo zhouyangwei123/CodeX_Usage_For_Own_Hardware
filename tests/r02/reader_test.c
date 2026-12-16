@@ -13,7 +13,7 @@ static uint8_t *out;
 static const uint8_t *in;
 static uint16_t out_size, in_size;
 static uint32_t tick, tag;
-static unsigned irq_lock, reads, writes, opens, syncs, draws, idle_calls;
+static unsigned irq_lock, reads, writes, opens, syncs, draws, idle_calls, partials;
 static bool inserted = true, powered, opening_fails, protect, in_halt, out_halt, reset_on_read;
 static bool in_callback, in_refresh, cbw_during_refresh;
 static r02_led_reader_mode led;
@@ -215,6 +215,13 @@ bool r02_panel_refresh(const uint8_t *bitmap, void (*service)(void))
     return true;
 }
 
+bool r02_panel_fast(const uint8_t *bitmap, const uint8_t *old, void (*service)(void))
+{
+    assert(old != bitmap && !memcmp(old, preview, sizeof(preview)));
+    ++partials;
+    return r02_panel_refresh(bitmap, service);
+}
+
 static void poll(void) { r02_reader_poll(false, idle); }
 
 static void host_in(unsigned size)
@@ -365,7 +372,7 @@ static void check_io_and_refresh(void)
     ++tick;
     cbw_during_refresh = true;
     poll();
-    assert(draws == 2 && !in && reads == 3);
+    assert(draws == 2 && partials == 1 && !in && reads == 3);
     poll();
     assert(reads == 4 && in && in_size == R02_SECTOR_SIZE);
     host_in(R02_SECTOR_SIZE);
@@ -375,7 +382,7 @@ static void check_io_and_refresh(void)
     assert(draws == 2);
     tick += 3001;
     poll();
-    assert(draws == 3);
+    assert(draws == 3 && partials == 2);
     tick += 6000;
     poll();
     assert(draws == 3);

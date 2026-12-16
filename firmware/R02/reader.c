@@ -9,7 +9,6 @@ enum { DETECT_MS = 50, IO_QUIET_MS = 2000, SCREEN_INTERVAL_MS = 5000 };
 static r02_reader_status status;
 static bool probe_only;
 void r02_reader_probe(bool enabled) { probe_only=enabled; }
-static uint8_t bitmap[R02_IMAGE_SIZE];
 static uint32_t changed_at, last_io, last_refresh, shown_crc;
 static bool raw_inserted, inserted, attention, prevent_removal, shown, screen_dirty;
 static void (*screen_idle)(void);
@@ -104,7 +103,7 @@ static void screen_service(void)
 static void display(uint32_t crc, void (*idle)(void))
 {
     screen_idle = idle;
-    shown = r02_panel_refresh(bitmap, screen_service);
+    shown = r02_status_draw(shown, r02_reader_now(), screen_service);
     if (shown) shown_crc = crc;
     screen_dirty = !shown;
     last_refresh = r02_reader_now();
@@ -133,8 +132,8 @@ void r02_reader_enter(void (*idle)(void))
     detect_card(false, idle);
     attention = false;
     update_led();
-    r02_reader_ui_render(&status, bitmap);
-    display(r02_crc32(bitmap, sizeof(bitmap)), idle);
+    r02_reader_ui_render(&status, r02_next_frame);
+    display(r02_crc32(r02_next_frame, sizeof(r02_next_frame)), idle);
     r02_reader_activity();
 }
 
@@ -153,8 +152,8 @@ void r02_reader_poll(bool leaving, void (*idle)(void))
     uint32_t tick = r02_reader_now();
     if (leaving || !screen_dirty || r02_msc_busy() || tick - last_io < IO_QUIET_MS ||
         tick - last_refresh < SCREEN_INTERVAL_MS) return;
-    r02_reader_ui_render(&status, bitmap);
-    uint32_t crc = r02_crc32(bitmap, sizeof(bitmap));
+    r02_reader_ui_render(&status, r02_next_frame);
+    uint32_t crc = r02_crc32(r02_next_frame, sizeof(r02_next_frame));
     if (shown && crc == shown_crc) {
         screen_dirty = false;
     } else if (r02_msc_hold_if_idle()) {

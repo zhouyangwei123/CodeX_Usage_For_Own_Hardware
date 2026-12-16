@@ -3,7 +3,7 @@ $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $out=Join-Path $repo 'artifacts\r02-card'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $paper=Join-Path $repo 'firmware\R02'
-& gcc -Wall -Wextra -Werror -O2 -std=c11 -shared -static-libgcc "-I$paper" "-I$repo\firmware\STM32G474\Core\Inc" "$paper\pages.c" "$paper\ink.c" "$paper\led.c" "$paper\shelf.c" "$paper\fs_port.c" "$paper\fatfs\ff.c" "$PSScriptRoot\mock_sd.c" "$PSScriptRoot\shelf_link.c" -o "$out\ShelfLink.dll"
+& gcc -Wall -Wextra -Werror -O2 -std=c11 -shared -static-libgcc "-I$paper" "-I$repo\firmware\STM32G474\Core\Inc" "$paper\pages.c" "$paper\refresh.c" "$paper\ink.c" "$paper\led.c" "$paper\shelf.c" "$paper\fs_port.c" "$paper\fatfs\ff.c" "$PSScriptRoot\mock_sd.c" "$PSScriptRoot\shelf_link.c" -o "$out\ShelfLink.dll"
 if($LASTEXITCODE){throw 'mock board compilation'}
 Copy-Item "$repo\host\release\CodexToolsHost.exe" $out -Force
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror+ "/r:$out\CodexToolsHost.exe" "/out:$out\CardTests.exe" "$PSScriptRoot\CardTests.cs"

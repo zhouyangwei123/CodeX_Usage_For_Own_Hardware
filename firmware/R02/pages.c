@@ -25,7 +25,6 @@ static struct {
 } incoming;
 
 static uint8_t pages[R02_STARTUP_PAGE][R02_IMAGE_SIZE], startup[R02_STARTUP_RECORD_SIZE];
-static uint8_t refresh_image[R02_IMAGE_SIZE];
 static uint32_t page_crc[R02_TOTAL_PAGES], displayed_crc, key_changed, pressed_since, first_release, boot_visible_since;
 static uint8_t selected, displayed, present, return_page;
 static enum key_gesture key_gesture;
@@ -39,7 +38,6 @@ uint8_t r02_pages_take_reader_start(void)
     return request;
 }
 static InkState ink;
-static uint8_t next_frame[R02_IMAGE_SIZE];
 static unsigned library_key;
 static bool have_base, slow, normal_drawing, extended;
 static uint8_t fast_count;
@@ -209,8 +207,8 @@ void r02_pages_init(void)
         startup[R02_IMAGE_SIZE] > R02_STARTUP_TEXT_MAX)
         builtin_startup();
     page_crc[R02_STARTUP_PAGE] = r02_crc32(startup, R02_IMAGE_SIZE);
-    r02_static_decode(refresh_image);
-    page_crc[R02_STATIC_PAGE] = r02_crc32(refresh_image, R02_IMAGE_SIZE);
+    r02_static_decode(r02_next_frame);
+    page_crc[R02_STATIC_PAGE] = r02_crc32(r02_next_frame, R02_IMAGE_SIZE);
 }
 
 void r02_pages_set_online(bool connected)
@@ -467,21 +465,21 @@ void r02_pages_poll(uint32_t tick, void (*idle)(void))
     if(reading){
         if(redraw){
             drawing=true; redraw=false;
-            if(!shelf_draw(library_key,next_frame)){
+            if(!shelf_draw(library_key,r02_next_frame)){
                 drawing=false;switch_reading();return;
             }
-            if(!have_base || display_fault || memcmp(next_frame,refresh_image,R02_IMAGE_SIZE)){
+            if(!have_base || display_fault || memcmp(r02_next_frame,r02_previous_frame,R02_IMAGE_SIZE)){
                 bool partial=have_base && !slow && fast_count<7 && !display_fault;
-                bool ok=partial && r02_panel_fast(next_frame,refresh_image,idle);
+                bool ok=partial && r02_panel_fast(r02_next_frame,r02_previous_frame,idle);
                 if(ok)fast_count++;
                 else {
                     if(partial)slow=true;
                     fast_count=0;
-                    ok=r02_panel_refresh(next_frame,idle);
+                    ok=r02_panel_refresh(r02_next_frame,idle);
                 }
                 display_fault=!ok;
                 have_base=ok && reading;
-                if(have_base)memcpy(refresh_image,next_frame,R02_IMAGE_SIZE);
+                if(have_base)memcpy(r02_previous_frame,r02_next_frame,R02_IMAGE_SIZE);
             }
             drawing=false;
             ink_status();
@@ -502,18 +500,14 @@ void r02_pages_poll(uint32_t tick, void (*idle)(void))
     uint8_t page = selected;
     uint32_t crc = page_crc[page];
     const uint8_t *pixels = page == R02_STATIC_PAGE ? NULL : page_pixels(page);
-    if (!restore_page && displayed != 0xffu && !display_fault && displayed_crc == crc &&
-        (!pixels || memcmp(refresh_image, pixels, sizeof(refresh_image)) == 0)) {
-        displayed = page;
-        displayed_crc = crc;
-        send_status();
-        return;
-    }
-    restore_page=false;
-    if (pixels) memcpy(refresh_image, pixels, sizeof(refresh_image));
-    else r02_static_decode(refresh_image);
+    bool same_page = !restore_page && !display_fault && displayed == page;
+    restore_page = false;
+    /* service_cdc can accept another update during BUSY. Snapshot the pixels
+     * that belong to this CRC and leave pending set for the later frame. */
+    if (pixels) memcpy(r02_next_frame, pixels, R02_IMAGE_SIZE);
+    else r02_static_decode(r02_next_frame);
     normal_drawing=true;
-    display_fault = !r02_panel_refresh(refresh_image, idle);
+    display_fault = !r02_status_draw(same_page, tick, idle);
     normal_drawing=false;
     displayed = display_fault ? 0xffu : page;
     displayed_crc = display_fault ? 0u : crc;

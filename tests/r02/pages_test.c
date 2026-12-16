@@ -16,6 +16,8 @@ static uint8_t image[R02_STARTUP_RECORD_SIZE], saved[R02_IMAGE_SIZE], startup_re
 static uint8_t shown_bitmap[R02_IMAGE_SIZE], frame[PROTO_MAX_PAYLOAD], last_ack[6], type, frame_length;
 static bool has_note, has_startup, fail_save;
 static int draws, saves, startup_saves;
+static unsigned partials, fulls;
+static bool fail_partial, fail_full;
 
 bool r02_memo_load(uint8_t *data)
 {
@@ -49,8 +51,10 @@ bool r02_startup_store(const uint8_t *data)
 
 bool r02_panel_refresh(const uint8_t *data, void (*idle)(void))
 {
-    memcpy(shown_bitmap, data, sizeof(shown_bitmap));
+    ++fulls;
     idle();
+    if (fail_full) return false;
+    memcpy(shown_bitmap, data, sizeof(shown_bitmap));
     ++draws;
     return true;
 }
@@ -206,6 +210,94 @@ static void shelf_test(void)
     puts("PASS UTF16 glyphs, first/last page, bookmark restart, torn save and card removal");
     shelf_close();free(mock_sd);mock_sd=NULL;
     puts("PASS variable-sized ordinary FAT files and independent bookmark journals");
+}
+
+static uint32_t send_pattern(uint8_t page, uint8_t pattern)
+{
+    memset(image, pattern, R02_IMAGE_SIZE);
+    uint32_t crc = r02_crc32(image, R02_IMAGE_SIZE);
+    assert(send_image(page, 0, crc, R02_IMAGE_SIZE) == 0);
+    return crc;
+}
+
+static void update_while_busy(void)
+{
+    send_pattern(0, 0x24);
+}
+
+static void check_monitor_refresh(void)
+{
+    const uint32_t hour = 3600000u, start = UINT32_MAX - 2000u;
+    has_note = has_startup = false;
+    partials = fulls = 0;
+    r02_pages_init();
+    r02_pages_set_online(true);
+    r02_pages_poll(start - 1000u, idle);
+    send_pattern(0, 0x21);
+    single(start - 485u);
+    expect_status(0, 0, 25);
+    assert(fulls == 2 && !partials);
+
+    send_pattern(0, 0x22);
+    r02_pages_poll(start + 100u, idle);
+    assert(fulls == 2 && partials == 1 && shown_bitmap[0] == 0x22);
+    uint32_t current = send_pattern(0, 0x23);
+    r02_pages_poll(start + 200u, update_while_busy);
+    expect_status(0, 0, 25);
+    assert(shown_bitmap[0] == 0x23 && !memcmp(frame + 4, &current, 4));
+    r02_pages_poll(start + 201u, idle);
+    assert(shown_bitmap[0] == 0x24 && partials == 3);
+    send_pattern(0, 0x25);
+    r02_pages_poll(start + hour - 1u, idle);
+    assert(fulls == 2 && partials == 4);
+    send_pattern(0, 0x25);
+    r02_pages_poll(start + hour, idle);
+    assert(fulls == 2 && partials == 4);
+    send_pattern(0, 0x26);
+    r02_pages_poll(start + hour, idle);
+    assert(fulls == 3 && partials == 4);
+    send_pattern(0, 0x27);
+    r02_pages_poll(start + hour + 1u, idle);
+    assert(fulls == 3 && partials == 5);
+    puts("PASS quota partial updates, BUSY snapshot, tick wrap and hourly cleanup on changed content");
+
+    /* Identical pixels on different pages still require a clean transition. */
+    uint32_t t = start + hour + 1000u;
+    send_pattern(1, 0x27);
+    single(t);
+    expect_status(1, 1, 27);
+    assert(fulls == 4 && partials == 5);
+    send_pattern(1, 0x28);
+    r02_pages_poll(t + 500u, idle);
+    assert(fulls == 4 && partials == 6);
+    send_pattern(2, 0x29);
+    single(t + 1000u);
+    expect_status(2, 2, 31);
+    assert(fulls == 5 && partials == 6);
+    send_pattern(2, 0x2a);
+    r02_pages_poll(t + 1500u, idle);
+    assert(fulls == 5 && partials == 7);
+    r02_pages_resume();
+    r02_pages_poll(t + 1550u, idle);
+    assert(fulls == 6 && partials == 7);
+    puts("PASS clean switches including identical pixels and MSC return, partial heatmap and note updates");
+
+    fail_partial = true;
+    send_pattern(2, 0x2b);
+    r02_pages_poll(t + 2000u, idle);
+    expect_status(2, 2, 31);
+    assert(fulls == 7 && partials == 8 && shown_bitmap[0] == 0x2b);
+    fail_full = true;
+    send_pattern(2, 0x2c);
+    r02_pages_poll(t + 2100u, idle);
+    assert(type == MSG_PAPER_STATUS && frame[1] == 0xff && frame[2] == 1);
+    assert(fulls == 8 && partials == 9 && r02_previous_frame[0] == 0x2b);
+    fail_partial = fail_full = false;
+    send_pattern(2, 0x2c);
+    r02_pages_poll(t + 2200u, idle);
+    expect_status(2, 2, 31);
+    assert(fulls == 9 && partials == 9 && shown_bitmap[0] == 0x2c);
+    puts("PASS failed partial falls back to full and a failed full invalidates the next differential base");
 }
 
 int main(int argc, char **argv)
@@ -448,9 +540,18 @@ int main(int argc, char **argv)
     puts("PASS release-based double-click gap, boundary debounce, consumed release, and tick wrap");
     puts("PASS boot hold, double-click recall, single-click return, transfer CRC, startup text and note restore");
     shelf_test();
+    check_monitor_refresh();
     puts("PASS static QR bytes and CRC, offline and online cycles, and one-shot long press");
     return 0;
 }
 
 bool r02_panel_fast(const uint8_t *bitmap,const uint8_t *old,void (*idle)(void))
-{ (void)old; return r02_panel_refresh(bitmap,idle); }
+{
+    assert(old != bitmap && !memcmp(old, shown_bitmap, R02_IMAGE_SIZE));
+    ++partials;
+    idle();
+    if (fail_partial) return false;
+    memcpy(shown_bitmap, bitmap, R02_IMAGE_SIZE);
+    ++draws;
+    return true;
+}

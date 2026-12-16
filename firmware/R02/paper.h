@@ -25,6 +25,10 @@ uint8_t r02_pages_take_reader_start(void);
 void r02_pages_resume(void);
 void r02_static_decode(uint8_t *bitmap);
 void r02_pages_poll(uint32_t tick, void (*idle)(void));
+/* Monitoring, books and USB storage own the display in mutually exclusive modes.
+ * Keep the physical base untouched while rendering or receiving another frame. */
+extern uint8_t r02_previous_frame[R02_IMAGE_SIZE], r02_next_frame[R02_IMAGE_SIZE];
+bool r02_status_draw(bool same_page, uint32_t tick, void (*idle)(void));
 bool r02_panel_fast(const uint8_t *bitmap,const uint8_t *old,void (*idle)(void));
 bool r02_panel_refresh(const uint8_t *bitmap, void (*idle)(void));
 bool r02_memo_load(uint8_t *bitmap);
