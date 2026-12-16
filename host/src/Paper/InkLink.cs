@@ -8,7 +8,8 @@ namespace CodexToolsHost.Paper
 {
     internal sealed class InkStatus
     {
-        internal readonly bool Playing, Busy, SaveFailed;
+        internal readonly bool Playing, Busy, SaveFailed, Streamed, Fault, Slow;
+        internal readonly byte Action, FastCount;
         internal readonly byte Item, Form, Room, Chapter;
         internal readonly ushort Revision;
         internal readonly DateTime Received = DateTime.UtcNow;
@@ -17,12 +18,17 @@ namespace CodexToolsHost.Paper
             Playing=bytes[1]!=0; Busy=bytes[2]!=0;
             Room=bytes[3]; Chapter=bytes[4]; Item=bytes[5]; Form=bytes[6];
             Revision=BitConverter.ToUInt16(bytes,7); SaveFailed=bytes[9]!=0;
+            if(bytes.Length==15){
+                Streamed=bytes[10]!=0; Action=bytes[11]; FastCount=bytes[12];
+                Fault=bytes[13]!=0; Slow=bytes[14]!=0;
+            }
         }
     }
     public sealed partial class PaperSync
     {
         private readonly object _inkGate = new object();
         private DateTime _nextInk;
+        internal volatile bool ReadingRemote;
         private string _foodFile;
         private byte _food;
         internal bool CanOpenReader
@@ -65,14 +71,28 @@ namespace CodexToolsHost.Paper
             }
         }
         internal bool PlayingInk { get { var ink=CurrentInk; return ink!=null && ink.Playing; } }
+        internal bool CanReadStory
+        {
+            get {var board=_bridge.PaperIdentity;return InkReady && board!=null && board.SupportsAdventure;}
+        }
+        internal void RequestInkStatus(){if(CanReadStory)_bridge.Paper.InkCommand(0,2,0);}
+        internal void SendStory(byte[] pixels,ushort revision)
+        {
+            var identity=_bridge.PaperIdentity;
+            _bridge.Paper.SendAdventure(pixels,revision,delegate {
+                if(!CanReadStory || identity!=_bridge.PaperIdentity)throw new IOException("设备已切换。");
+            });
+        }
+        internal bool SetFullRefresh(bool full)
+        { return CanReadStory && _bridge.Paper.InkCommand(6,(byte)(full?1:0),0); }
         internal string SelectInk(int button)
         {
             if (!InkReady) return "需连接 R0.2 App 0.10";
             var ink=CurrentInk;
             if (ink==null) return "等待设备响应";
-            if (!ink.Playing) return "长按侧键 5 秒进入游戏";
+            if (!ink.Playing && !CanReadStory) return "切页需 App 0.12";
             if (ink.Busy) return "墨水屏刷新中";
-            return _bridge.Paper.InkCommand(1,(byte)button,ink.Revision) ? (button==0?"A":"B") : "连接已断开";
+            return _bridge.Paper.InkCommand((byte)(ink.Playing?1:5),(byte)button,ink.Revision) ? (button==0?"A":"B") : "连接已断开";
         }
         private void OpenInk(string profile)
         {
@@ -118,6 +138,10 @@ namespace CodexToolsHost.Paper
             if(!InkReady || DateTime.UtcNow<_nextInk)return;
             _nextInk=DateTime.UtcNow.AddSeconds(1);
             var ink=CurrentInk;
+            if(ink!=null && !ink.Busy && ink.Streamed && !ReadingRemote)
+            {
+                SetInkMode(false);return;
+            }
             if(ink!=null && !ink.Busy && !ink.SaveFailed)
             {
                 lock(_inkGate)
@@ -131,7 +155,7 @@ namespace CodexToolsHost.Paper
                 byte form=FormFor(_usage.Report);
                 if(form>ink.Form){_bridge.Paper.InkCommand(3,form,0);return;}
             }
-            _bridge.Paper.InkCommand(0,0,0);
+            _bridge.Paper.InkCommand(0,(byte)(CanReadStory?2:0),0);
         }
     }
 }

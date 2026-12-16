@@ -18,7 +18,7 @@ static void idle(void){}
 bool r02_panel_refresh(const uint8_t *p, void (*cb)(void)) { (void)cb;memcpy(frame,p,5000);return true; }
 uint8_t protocol_send(uint8_t type,const uint8_t *data,uint8_t length)
 {
-    if(type==MSG_INK_STATE && length==10)memcpy(packet,data,10);
+    if(type==MSG_INK_STATE && length>=10)memcpy(packet,data,10);
     return 1;
 }
 __declspec(dllexport) void sim_init(void){
@@ -41,3 +41,6 @@ __declspec(dllexport) int sim_get(uint8_t *bitmap,uint8_t *state){
     memcpy(bitmap,frame,5000);memcpy(state,packet,10);
     return reader;
 }
+
+bool r02_panel_fast(const uint8_t *bitmap,const uint8_t *old,void (*idle)(void))
+{ (void)old; return r02_panel_refresh(bitmap,idle); }

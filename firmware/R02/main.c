@@ -11,7 +11,7 @@
 #include <string.h>
 
 #ifndef R02_VERSION_MINOR
-#define R02_VERSION_MINOR 11u
+#define R02_VERSION_MINOR 12u
 #endif
 
 __attribute__((section(".image_header"), used))
@@ -141,7 +141,7 @@ static void send_info(void)
   info[7] = (uint8_t)(uptime >> 8);
   memcpy(info + 8, "B-EPAPER-R02", 12);
   usb_identity(info + 24);
-  info[36] = 7u; /* Startup page, Ink Post v1, host-controlled reader. */
+  info[36] = 15u; /* startup, offline game, reader, adventure and page controls */
   protocol_send(MSG_INFO, info, sizeof(info));
 }
 

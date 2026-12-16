@@ -46,7 +46,7 @@ static void label(const char *str, int x, int y, bool white)
     int left = x;
     while (*p) {
         unsigned id = *p++;
-        if (id == 255) { x = left; y += 18; continue; }
+        if (id == 255) { x = left; y += 24; continue; }
         if (id == 254) id = 253 + *p++;
         const uint8_t *glyph = ink_glyph[id-1];
         for (int r=0; r<16; r++) {
@@ -61,75 +61,13 @@ static void label(const char *str, int x, int y, bool white)
         x += 16;
     }
 }
-static void star(int x,int y,int r,bool white)
+static void seal(unsigned form)
 {
-    for (int i=-r;i<=r;i++) {
-        int w=(r-(i<0?-i:i));
-        w=w*w/(r+1);
-        rect(x-w,y+i,2*w+1,1,white);
-    }
-}
-static void pet(const InkState *s)
-{
-    bool happy = s->room == 1 || (s->room>=5 && s->room<=8) || s->room>=10;
-    rect(0,23,200,77,0);
-    for(int i=0;i<55;i++) rect((i*53)%197,25+(i*17)%71,1,1,1);
-    for(int i=0;i<8;i++) star(9+i*25,30+(i*19+s->chapter*5)%38,1+i%4,1);
-    for(int side=0;side<2;side++) {
-        for(int n=0;n<6;n++){
-            int height=7+(n*7+s->chapter*5+side*11)%21;
-            int x=side?190-n*9:3+n*9;
-            rect(x,99-height,7,height,1);
-            rect(x+1,101-height,5,height-2,0);
-            rect(x+4,102-height,1,height-4,1);
-        }
-        for(int j=0;j<11;j++) rect(side?125-j:74,43+j,j+1,1,1);
-        if(s->form==1)
-            for(int k=0;k<3;k++)for(int j=0;j<22-k*4;j++)
-                rect(side?128+j:71-j,71+k*6-j/2,2,5,1);
-    }
-    if(s->form==2) { star(100,32,7,1); rect(99,37,2,9,1); }
-    for(int y=-25;y<=25;y++){
-        int w=0;
-        while((w+1)*(w+1)*25 + y*y*36 <= 22500)++w;
-        rect(98-w,70+y,2*w+5,1,1);
-        rect(100-w,70+y,2*w+1,1,0);
-    }
-    for(int x=84;x<=108;x+=24){
-        if(happy){rect(x,68,9,2,1);rect(x+2,66,5,2,1);}
-        else {rect(x,61,9,12,1);rect(x+3,64,5,7,0);rect(x+3,64,2,2,1);}
-        for(int j=0;j<3;j++)rect(x+j*3,77,1,3,1);
-        rect(x-2,94,12,4,1);
-    }
-    rect(96,74,2,2,1);rect(102,74,2,2,1);rect(98,76,4,2,1);
-    if (s->form==1) { for(int j=0;j<28;j++) rect(83+j,81+j/3,2,2,1); rect(105,84,12,9,1);rect(107,86,8,4,0); }
-    if (s->form==2) star(100,87,5,1);
-    if (happy) {
-        rect(53,53,6,4,1);rect(61,53,6,4,1);
-        for(int i=0;i<7;i++)rect(53+i,57+i,14-i*2,1,1);
-    } else {
-        rect(34,48,24,16,1);
-        for(int n=0;n<11;n++){rect(35+n,49+n,2,1,0);rect(55-n,49+n,2,1,0);}
-    }
-    switch(s->item){
-    case 1: /* paper boat */
-        for(int i=0;i<6;i++)rect(139+i,60+i,24-2*i,1,1);
-        rect(150,46,1,14,1);
-        for(int i=0;i<10;i++)rect(152,48+i,i+1,1,1);
-        break;
-    case 2: /* cloud lamp */
-        rect(142,51,19,8,1);rect(146,47,10,8,1);star(151,65,4,1);break;
-    case 3:
-        rect(144,47,14,3,1);rect(146,51,10,3,1);rect(142,54,18,10,1);rect(147,58,8,2,0);break;
-    case 4:
-        rect(141,48,21,17,1);rect(143,50,17,13,0);
-        for(int i=0;i<3;i++){rect(145+5*i,50,1,13,1);rect(144+5*i,51+i*3,3,4,1);}
-        break;
-    case 5:
-        rect(140,54,21,5,1);rect(148,46,5,21,1);rect(143,49,15,15,1);
-        rect(147,53,7,7,0);break;
-    default:star(149,56,5,1);break;
-    }
+    /* A small envelope; the rest of the frame is reserved for reading. */
+    rect(7,8,20,14,0);rect(8,9,18,12,1);
+    for(int n=0;n<10;n++){rect(8+n,9+n*3/4,1,2,0);rect(25-n,9+n*3/4,1,2,0);}
+    if(form==1){rect(4,12,4,1,0);rect(3,15,5,1,0);}
+    if(form==2){rect(25,3,1,7,0);rect(22,6,7,1,0);}
 }
 void ink_render(const InkState *s,uint8_t *dst,bool fault)
 {
@@ -142,17 +80,18 @@ void ink_render(const InkState *s,uint8_t *dst,bool fault)
     if(r>=5&&r<=8){body=q[10+r-5];a=labels[5];b=labels[6];}
     if(r==9){body=q[0];a=labels[25];b=labels[26];}
     if(album){body=s->cards?q[10+(r-10)%4]:labels[22];a=labels[23];b=labels[21];}
-    label(q[0],6,3,0);
+    seal(s->form);
+    label(q[0],34,7,0);
     const char *badge=labels[fault?13:album?24:7+s->item];
-    label(badge,142,3,0);
-    pet(s);
+    label(badge,144,7,0);
+    rect(6,29,188,1,0);
     for(unsigned j=0;j<8;j++){
         int x=6+24*j;
-        rect(x,103,19,1,0);
-        if(j==ch)rect(x,102,19,4,0);
-        for(int k=0;k<4;k++)if(s->cards & (1u<<(4*j+k)))rect(x+5*k,107,4,2,0);
+        rect(x,138,19,1,0);
+        if(j==ch)rect(x,137,19,4,0);
+        for(int k=0;k<4;k++)if(s->cards & (1u<<(4*j+k)))rect(x+5*k,143,4,2,0);
     }
-    label(body,10,114,0);
+    label(body,10,68,0);
     const uint8_t letters[2][7]={{14,17,17,31,17,17,17},{30,17,17,30,17,17,30}};
     for(int i=0;i<2;i++){
         int y=153+23*i;

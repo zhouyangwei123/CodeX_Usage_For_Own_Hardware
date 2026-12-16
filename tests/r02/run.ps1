@@ -2,7 +2,7 @@ param([string]$FirmwareDirectory, [switch]$FirmwareOnly)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $FirmwareOnly) {
-    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.11' }
+    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.12' }
     $FirmwareDirectory = (Resolve-Path -LiteralPath $FirmwareDirectory).Path
 }
 $out = Join-Path $repo 'artifacts\r02-tests'
@@ -52,7 +52,7 @@ if ($FirmwareOnly) { return }
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 Copy-Item -LiteralPath "$repo\host\release\CodexToolsHost.exe" -Destination "$out\CodexToolsHost.exe" -Force
-foreach ($case in @('UsbRecoveryTests', 'PaperHostTests', 'PaperUiTest')) {
+foreach ($case in @('UsbRecoveryTests', 'PaperHostTests', 'PaperUiTest', 'StoryTests')) {
     $fixtures = @()
     if ($case -eq 'PaperHostTests') { $fixtures += Join-Path $repo 'host\src\Tests\FakeSources.cs' }
     & $csc /nologo /warnaserror+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
@@ -60,6 +60,11 @@ foreach ($case in @('UsbRecoveryTests', 'PaperHostTests', 'PaperUiTest')) {
     if ($LASTEXITCODE -ne 0) { throw "$case compilation failed" }
     if ($case -eq 'UsbRecoveryTests') { & "$out\$case.exe" $FirmwareDirectory "$out\backups" }
     elseif ($case -eq 'PaperHostTests') { & "$out\$case.exe" "$out\previews" $bootBitmap }
+    elseif ($case -eq 'StoryTests') {
+        $compiled = @(Get-ChildItem -LiteralPath "$repo\host\stories" -Filter '*.ink.json')
+        if ($compiled.Count -ne 1) { throw 'Expected one bundled story' }
+        & "$out\$case.exe" "$out\previews" $compiled[0].FullName
+    }
     else { & "$out\$case.exe" "$out\previews" }
     if ($LASTEXITCODE -ne 0) { throw "$case failed" }
 }

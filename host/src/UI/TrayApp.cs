@@ -11,7 +11,7 @@ using CodexToolsHost.Updates;
 
 namespace CodexToolsHost.UI
 {
-    public sealed class TrayApp : ApplicationContext
+    public sealed partial class TrayApp : ApplicationContext
     {
         private readonly AppConfig _config;
         private readonly BridgeService _bridge;
@@ -123,15 +123,8 @@ namespace CodexToolsHost.UI
                 };
                 hudOptions.DropDownItems.Add(gameUsage);
                 var reader = new ToolStripMenuItem("启动 TF 读卡器");
-                var game = new ToolStripMenuItem("打开失物邮局");
-                menu.Opening += delegate {
-                    reader.Enabled = _paper.CanOpenReader;
-                    var ink = _paper.CurrentInk;
-                    game.Enabled = reader.Enabled && ink!=null && !ink.Busy;
-                    game.Text = ink!=null && ink.Playing ? "退出失物邮局" : "打开失物邮局";
-                    game.Checked = ink!=null && ink.Playing;
-                };
-                game.Click += delegate { _paper.SetInkMode(!game.Checked); };
+                var game = AdventureMenu();
+                menu.Opening += delegate { reader.Enabled=_paper.CanOpenReader && !_sendingStory; };
                 reader.Click += async delegate {
                     reader.Enabled=false;
                     try { await _paper.OpenReaderAsync(); }
@@ -493,6 +486,7 @@ namespace CodexToolsHost.UI
                 _statusItem.Text = "固件升级进行中，请等待完成后退出";
                 return;
             }
+            StopReading();
             _exiting = true;
             _config.QuotaHudVisible = _quotaHud != null && _quotaHud.Visible;
             DisposeHudWindows();
@@ -518,6 +512,7 @@ namespace CodexToolsHost.UI
         {
             if (disposing)
             {
+                if (_storyTimer!=null) { StopReading(); _storyTimer.Dispose(); }
                 if (!_exiting)
                 {
                     _exiting = true;

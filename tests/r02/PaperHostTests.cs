@@ -878,6 +878,12 @@ internal static class PaperHostTests
             state[5]=4;link.GameState(state);
             SetUsageDay(usage,DateTimeOffset.Now,0);next.SetValue(sync,DateTime.MinValue);tick.Invoke(sync,null);
             Check(link.InkBytes.SequenceEqual(new byte[]{3,2,0,0}),"net work threshold equips star form");
+            inkInfo[36]=15;inkInfo[1]=12;link.EmitInfo(inkInfo);
+            Array.Resize(ref state,15);link.GameState(state);
+            select.Invoke(sync,new object[]{0});
+            Check(link.InkBytes.SequenceEqual(new byte[]{5,0,42,1}),"A maps to normal single click");
+            select.Invoke(sync,new object[]{1});
+            Check(link.InkBytes.SequenceEqual(new byte[]{5,1,42,1}),"B maps to normal double click");
         }
     }
 

@@ -114,3 +114,6 @@ int main(void)
     puts("PASS startup flash readback, torn commit, corrupt slot fallback, and legacy note isolation");
     return 0;
 }
+
+bool r02_panel_fast(const uint8_t *bitmap,const uint8_t *old,void (*idle)(void))
+{ (void)old; return r02_panel_refresh(bitmap,idle); }

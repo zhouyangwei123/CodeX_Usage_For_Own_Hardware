@@ -13,6 +13,7 @@ namespace CodexToolsHost.Protocol
         public string Version { get; private set; }
         public byte PageProtocol { get; private set; }
         public bool SupportsReaderControl { get; private set; }
+        public bool SupportsAdventure { get; private set; }
         public bool SupportsInkPost { get; private set; }
         public bool SupportsStartupPage { get; private set; }
 
@@ -28,6 +29,7 @@ namespace CodexToolsHost.Protocol
                 Version = payload[0] + "." + payload[1],
                 PageProtocol = payload[5],
                 SupportsReaderControl = payload.Length >= 37 && (payload[36] & 4) != 0,
+                SupportsAdventure = payload.Length >= 37 && (payload[36] & 8) != 0,
                 SupportsInkPost = payload.Length >= 37 && (payload[36] & 2) != 0,
                 SupportsStartupPage = payload.Length >= 37 && (payload[36] & 1) != 0
             };

@@ -1,4 +1,4 @@
-Full-refresh waveform adapted from EPD_1in54_V2.c by the Waveshare team
+Full and partial refresh waveforms adapted from EPD_1in54_V2.c by the Waveshare team
 https://github.com/waveshareteam/e-Paper
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

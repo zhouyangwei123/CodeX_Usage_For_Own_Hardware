@@ -22,7 +22,7 @@ namespace CodexToolsHost.UI
         private bool InkChanged()
         {
             var ink=_paper.CurrentInk;
-            int state=ink==null?0:ink.SaveFailed?4:!ink.Playing?1:ink.Busy?2:3;
+            int state=ink==null?0:ink.SaveFailed?4:ink.Busy?2:!ink.Playing?1:3;
             if(state==_lastSignal)return false;
             _lastSignal=state;return true;
         }
@@ -67,6 +67,7 @@ namespace CodexToolsHost.UI
             if(button<0 && down<0)return false;
             if(down>=0 && button==down)
             {
+                if(LocalStory!=null){LocalStory(button);RequestRender();return true;}
                 string result=_paper.SelectInk(button);
                 if(result.Length>1) InkNotice(result);
             }
@@ -80,7 +81,7 @@ namespace CodexToolsHost.UI
             {
                 g.DrawImageUnscaled(content,0,0);
                 var ink=_paper.CurrentInk;
-                bool ready=ink!=null && ink.Playing && !ink.Busy;
+                bool ready=LocalStory!=null || (ink!=null && (ink.Playing || _paper.CanReadStory) && !ink.Busy);
                 for(int i=0;i<2;i++)
                 {
                     var r=InkBounds(i);
@@ -95,7 +96,7 @@ namespace CodexToolsHost.UI
                 }
                 if(_drag || _anim>0)
                     InkVortex.Paint(g,PortalArea,_phase,_over||_anim>0,_anim);
-                var text=_drag?(_over?(_virtual?"保留原件 · 虚拟投喂":"松开后确认移入回收站"):"移到中心 · Ctrl 保留原件"):
+                var text=_drag?(_over?(_virtual?"保留原件 · 虚拟投喂":"松开移入回收站"):"移到中心 · Ctrl 保留原件"):
                     _notice ?? (ink!=null && ink.SaveFailed?"游戏存档失败":null);
                 if(text!=null)
                 {
@@ -110,7 +111,7 @@ namespace CodexToolsHost.UI
             return result;
         }
 
-        // Never advertise MOVE to the source. The shell operation, if confirmed,
+        // Never advertise MOVE to the source. The shell operation
         // belongs to this process and must not be repeated by the drag source.
         private static DragDropEffects DropEffect(DragEventArgs e)
         {
@@ -174,10 +175,6 @@ namespace CodexToolsHost.UI
                 byte item=InkRecycle.Kind(path);
                 if(!keep)
                 {
-                    var answer=MessageBox.Show(this,"将下面的文件移入 Windows 回收站？\r\n\r\n"+
-                        info.FullName+"\r\n\r\n同步目录可能影响其他设备。按 Ctrl 拖入可保留文件。",
-                        "墨团投喂 · 确认回收",MessageBoxButtons.YesNo,MessageBoxIcon.None,MessageBoxDefaultButton.Button2);
-                    if(answer!=DialogResult.Yes || _shutdown){InkNotice("已取消 · 文件保持原样");return;}
                     if(!InkRecycle.Recycle(info)){InkNotice("未确认回收 · 请核对原路径");return;}
                 }
                 string[] items={"","纸船","云朵灯","小口袋","算盘","小齿轮"};

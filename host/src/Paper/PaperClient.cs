@@ -175,8 +175,13 @@ namespace CodexToolsHost.Paper
             return crc;
         }
 
+        internal void SendAdventure(byte[] frame,ushort revision,Action check)
+        {
+            if(frame==null || frame.Length!=PaperRender.ByteCount)throw new InvalidDataException();
+            SendPayload(5,frame,false,check,check,null,revision);
+        }
         private uint SendPayload(byte page, byte[] bitmap, bool show, Action beforeCommit = null,
-            Action beforeBegin = null, Action<int> afterCommit = null)
+            Action beforeBegin = null, Action<int> afterCommit = null, ushort? revision = null)
         {
             lock (_transfer)
             {
@@ -187,6 +192,10 @@ namespace CodexToolsHost.Paper
                 ushort id = ++_transaction;
                 byte[] begin = { page, (byte)(show ? 1 : 0), (byte)id, (byte)(id >> 8), 0, 0, 0, 0 };
                 Array.Copy(BitConverter.GetBytes(crc), 0, begin, 4, 4);
+                if(revision.HasValue){
+                    Array.Resize(ref begin,10);
+                    Array.Copy(BitConverter.GetBytes(revision.Value),0,begin,8,2);
+                }
                 Exchange(FrameCodec.MsgPaperBegin, begin, id, 0, connection);
                 for (int offset = 0; offset < bitmap.Length;)
                 {
@@ -252,7 +261,7 @@ namespace CodexToolsHost.Paper
                     _readerAck=data[1];
                     ThreadMonitor.PulseAll(_response);
                 }
-                else if (type == FrameCodec.MsgInkState && data.Length == 10 && data[0] == 1 &&
+                else if (type == FrameCodec.MsgInkState && (data.Length==10 || data.Length==15) && data[0] == 1 &&
                     data[1] <= 1 && data[2] <= 1 && data[3] < 42 && data[4] < 8 && data[5] <= 5 && data[6] <= 2)
                     _ink = new InkStatus(data);
                 else if (type == FrameCodec.MsgPaperStatus && data.Length == 8)

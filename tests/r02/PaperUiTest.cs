@@ -811,9 +811,40 @@ internal static class PaperUiTest
         t.GetMethod("OnDragDrop",Instance).Invoke(hud,new object[]{evt});
         Application.DoEvents();
         if(!File.Exists(path) || File.ReadAllText(path)!="virtual test") throw new Exception("Virtual feed modified file");
+        // Real recycle is opt-in. Only exercise it on this disposable fixture.
+        if(Environment.GetEnvironmentVariable("R02_TEST_RECYCLE_FIXTURE")=="1")
+        {
+            string fixture=Path.Combine(output,"r02-disposable-"+Guid.NewGuid().ToString("N")+".txt");
+            using(var f=File.Open(fixture,FileMode.CreateNew,FileAccess.Write))f.WriteByte(65);
+            fake.SetData(DataFormats.FileDrop,false,new[]{fixture});
+            var drop=new DragEventArgs(fake,0,point.X,point.Y,DragDropEffects.Copy|DragDropEffects.Move,DragDropEffects.None);
+            t.GetMethod("OnDragEnter",Instance).Invoke(hud,new object[]{drop});
+            t.GetMethod("OnDragDrop",Instance).Invoke(hud,new object[]{drop});
+            Application.DoEvents();
+            if(File.Exists(fixture)||!Convert.ToString(t.GetField("_notice",Instance).GetValue(hud)).StartsWith("已回收"))
+                throw new Exception("recycle did not complete");
+            Console.WriteLine("PASS single drop recycled generated fixture "+Path.GetFileName(fixture));
+        }
         t.GetField("_anim",Instance).SetValue(hud,0);
         t.GetField("_notice",Instance).SetValue(hud,null);
         t.GetMethod("RequestRender",Instance).Invoke(hud,null);
+        var input=new List<int>();
+        var local=t.GetMethod("SetLocalStory",Instance);
+        byte[] frame=new byte[5000];frame[20]=123;
+        local.Invoke(hud,new object[]{frame,new Action<int>(input.Add)});
+        for(int i=0;i<2;i++)
+        {
+            var r=(Rectangle)t.GetMethod("InkBounds",Instance).Invoke(hud,new object[]{i});
+            var me=new MouseEventArgs(MouseButtons.Left,1,r.Left+5,r.Top+8,0);
+            t.GetMethod("OnMouseDown",Instance).Invoke(hud,new object[]{me});
+            t.GetMethod("OnMouseUp",Instance).Invoke(hud,new object[]{me});
+        }
+        t.GetMethod("UpdatePaperFrame",Instance).Invoke(hud,null);
+        var visible=t.GetField("_paperFrame",Instance).GetValue(hud);
+        if(!input.SequenceEqual(new[]{0,1})||!((byte[])visible.GetType().GetField("Pixels",Instance).GetValue(visible)).SequenceEqual(frame))
+            throw new Exception("Local A/B routing or offline HUD refresh");
+        local.Invoke(hud,new object[]{null,null});
+        Console.WriteLine("PASS local-only adventure and A/B without device");
         Console.WriteLine("PASS A/B hit-test, FileDrop overlay, copy-only feedback and virtual feed preserves file");
     }
 

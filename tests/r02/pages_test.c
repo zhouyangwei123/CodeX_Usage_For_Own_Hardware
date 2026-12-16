@@ -79,9 +79,9 @@ static void put32(uint8_t *bytes, uint32_t value)
 
 static uint8_t send_image(uint8_t page, uint8_t flags, uint32_t crc, unsigned size)
 {
-    uint8_t begin[] = {page, flags, 0x12, 0x34, 0, 0, 0, 0};
+    uint8_t begin[] = {page, flags, 0x12, 0x34, 0, 0, 0, 0,frame[7],frame[8]};
     put32(begin + 4, crc);
-    r02_pages_message(MSG_PAPER_BEGIN, begin, sizeof(begin));
+    r02_pages_message(MSG_PAPER_BEGIN, begin, page==5?10:8);
     assert(type == MSG_ACK && frame[1] == 0);
     for (unsigned offset = 0; offset < size;) {
         uint8_t block[PROTO_MAX_PAYLOAD] = {0x12, 0x34};
@@ -405,9 +405,31 @@ int main(int argc, char **argv)
     r02_pages_set_reader(true);r02_pages_set_reader(false);r02_pages_resume();
     r02_pages_poll(14800,idle);assert(type==MSG_INK_STATE && frame[1] && frame[3]==6);
     puts("PASS game is restored after host-triggered MSC");
+    r02_pages_init();r02_pages_set_online(true);r02_pages_poll(15000,idle);
+    uint8_t ordinary[]={5,0,0,0};
+    r02_pages_message(MSG_INK_CTRL,ordinary,4);r02_pages_poll(15001,idle);expect_status(4,4,28);
+    ordinary[1]=1;ordinary[2]=1;
+    r02_pages_message(MSG_INK_CTRL,ordinary,4);r02_pages_poll(15002,idle);expect_status(3,3,28);
+    ordinary[1]=0;ordinary[2]=2;
+    r02_pages_message(MSG_INK_CTRL,ordinary,4);r02_pages_poll(15003,idle);expect_status(4,4,28);
+    puts("PASS normal A single, B double, A return");
+    r02_pages_message(MSG_INK_CTRL,NULL,0);
+    assert(!send_image(5,0,crc,R02_IMAGE_SIZE)); r02_pages_poll(15004,idle);
+    assert(frame_length==15 && frame[10] && !frame[12] && !memcmp(image,shown_bitmap,5000));
+    click(15005);assert(frame[11]==1);click(15200);assert(frame[11]==1);
+    for(unsigned i=1;i<=8;i++){
+        image[3]^=1u;assert(!send_image(5,0,r02_crc32(image,5000),5000));
+        r02_pages_poll(15700+i,idle);
+        assert(!frame[11] && frame[12]==i%8);
+    }
+    r02_pages_poll(37000,idle);expect_status(4,4,28);
+    puts("PASS host story RAM, action latch, differential cycle and heartbeat exit");
     puts("PASS 5s mode, 600ms choice, remote revision, feed, restore and background transfer");
     puts("PASS release-based double-click gap, boundary debounce, consumed release, and tick wrap");
     puts("PASS boot hold, double-click recall, single-click return, transfer CRC, startup text and note restore");
     puts("PASS static QR bytes and CRC, offline and online cycles, and one-shot long press");
     return 0;
 }
+
+bool r02_panel_fast(const uint8_t *bitmap,const uint8_t *old,void (*idle)(void))
+{ (void)old; return r02_panel_refresh(bitmap,idle); }
