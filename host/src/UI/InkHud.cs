@@ -44,12 +44,12 @@ namespace CodexToolsHost.UI
         }
         private Rectangle InkBounds(int button)
         {
-            int h=Math.Min(34,Math.Max(16,(ContentSize.Height-10)/2));
-            return new Rectangle(ContentSize.Width+2,PortalArea.Height/2+(button==0?-h-3:3),25,h);
+            int h=Math.Min(32,Math.Max(10,(PortalArea.Height-8)/3));
+            return new Rectangle(ContentSize.Width+2,(PortalArea.Height-3*h-8)/2+button*(h+4),25,h);
         }
         private int InkButton(Point p)
         {
-            return InkBounds(0).Contains(p)?0:InkBounds(1).Contains(p)?1:-1;
+            return InkBounds(0).Contains(p)?0:InkBounds(1).Contains(p)?1:InkBounds(2).Contains(p)?2:-1;
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -67,7 +67,7 @@ namespace CodexToolsHost.UI
             if(button<0 && down<0)return false;
             if(down>=0 && button==down)
             {
-                if(LocalStory!=null){LocalStory(button);RequestRender();return true;}
+                if(button==2){var open=OpenBooksRequested;if(open!=null)open();RequestRender();return true;}
                 string result=_paper.SelectInk(button);
                 if(result.Length>1) InkNotice(result);
             }
@@ -81,23 +81,38 @@ namespace CodexToolsHost.UI
             {
                 g.DrawImageUnscaled(content,0,0);
                 var ink=_paper.CurrentInk;
-                bool ready=LocalStory!=null || (ink!=null && (ink.Playing || _paper.CanReadStory) && !ink.Busy);
-                for(int i=0;i<2;i++)
+                bool enabled=(ink!=null && (ink.Playing || _paper.CanReadStory) && !ink.Busy);
+                for(int i=0;i<3;i++)
                 {
+                    bool ready=i==2 || enabled;
                     var r=InkBounds(i);
                     g.FillRectangle(Brushes.Black,r);
                     r.Inflate(-2,-2);
                     var bg=_down==i?Brushes.Goldenrod:ready?Brushes.White:Brushes.DimGray;
                     g.FillRectangle(bg,r);
-                    int scale=r.Height>=16?2:1;
+                    if(i==2){
+                        int x=r.X+r.Width/2,y=r.Y+r.Height/2;
+                        int half=Math.Max(2,Math.Min(6,r.Height/2-1));
+                        g.FillRectangle(Brushes.Black,x,y-half+1,1,half*2);
+                        for(int side=-1;side<=1;side+=2){
+                            g.FillRectangle(Brushes.Black,x+side*8,y-half,1,2*half-1);
+                            for(int j=1;j<=7;j++){
+                                int dy=j<=2?1:0;
+                                g.FillRectangle(Brushes.Black,x+j*side,y-half+dy,1,1);
+                                g.FillRectangle(Brushes.Black,x+j*side,y+half-2+dy,1,1);
+                            }
+                        }
+                        continue;
+                    }
+                    int scale=r.Height>=19?2:1;
                     string key=i==0?"A":"B";
                     PaperPixelFont.Draw(key,r.X+(r.Width-PaperPixelFont.Measure(key,scale))/2,
                         r.Y+(r.Height-9*scale)/2,scale,(x,y)=>g.FillRectangle(ready?Brushes.Black:Brushes.White,x,y,1,1));
                 }
                 if(_drag || _anim>0)
                     InkVortex.Paint(g,PortalArea,_phase,_over||_anim>0,_anim);
-                var text=_drag?(_over?(_virtual?"保留原件 · 虚拟投喂":"松开移入回收站"):"移到中心 · Ctrl 保留原件"):
-                    _notice ?? (ink!=null && ink.SaveFailed?"游戏存档失败":null);
+                var text=_drag?(_over?(_virtual?"保留原件":"松开移入回收站"):"移到中心 · Ctrl 保留原件"):
+                    _notice ?? (ink!=null && ink.SaveFailed?"存储异常":null);
                 if(text!=null)
                 {
                     int y=PortalArea.Height-23;
@@ -155,7 +170,7 @@ namespace CodexToolsHost.UI
             {
                 if(!_drag || _dialog || !Inside(e) || DropEffect(e)==DragDropEffects.None) return;
                 var files=e.Data.GetData(DataFormats.FileDrop,false) as string[];
-                if(files==null || files.Length!=1){InkNotice("每次请只投喂一个文件");return;}
+                if(files==null || files.Length!=1){InkNotice("每次请只拖入一个文件");return;}
                 string file=files[0];
                 bool keep=(e.KeyState&8)!=0;
                 e.Effect=DropEffect(e);
@@ -172,15 +187,13 @@ namespace CodexToolsHost.UI
                 if(_shutdown || !HasInkRail)return;
                 var info=InkRecycle.Candidate(path);
                 if(info==null){InkNotice("仅支持本地普通文件 ≤256 MB");return;}
-                byte item=InkRecycle.Kind(path);
+
                 if(!keep)
                 {
                     if(!InkRecycle.Recycle(info)){InkNotice("未确认回收 · 请核对原路径");return;}
                 }
-                string[] items={"","纸船","云朵灯","小口袋","算盘","小齿轮"};
                 _anim=11;
-                string saved=_paper.Feed(item)?(_paper.CurrentInk==null?" · 待同步":""):" · 未缓存";
-                InkNotice((keep?"已保留":"已回收")+" · "+items[item]+saved);
+                InkNotice(keep?"已保留原件":"已移入回收站");
             }
             catch(Exception){InkNotice("未完成 · 请核对文件及回收站");}
             finally{_dialog=false;}

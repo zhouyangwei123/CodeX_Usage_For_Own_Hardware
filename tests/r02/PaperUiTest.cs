@@ -484,7 +484,7 @@ internal static class PaperUiTest
     private static void CheckSettingsPages(Form form, TabControl tabs, string output)
     {
         form.Size = form.MinimumSize;
-        string[] names = { "overview", "paper", "desktop", "services", "diagnostics", "usage" };
+        string[] names = { "overview", "paper", "desktop", "services", "diagnostics", "usage", "reader" };
         for (int index = 0; index < tabs.TabPages.Count; index++)
         {
             tabs.SelectedIndex = index;
@@ -522,7 +522,7 @@ internal static class PaperUiTest
         }
         scope.SelectedIndex = 1;
         CheckVisibleActions(form, output, "usage-local");
-        Console.WriteLine("PASS all six settings pages and nested settings at minimum size; exact account period and local model separation");
+        Console.WriteLine("PASS all seven settings pages and nested settings at minimum size; exact account period and local model separation");
     }
 
     private static void CheckVisibleActions(Form form, string output, string name)
@@ -791,7 +791,7 @@ internal static class PaperUiTest
     {
         Type t=typeof(QuotaHudForm);
         if(!hud.AllowDrop) throw new Exception("FileDrop not registered");
-        for(int n=0;n<2;n++)
+        for(int n=0;n<3;n++)
         {
             Rectangle r=(Rectangle)t.GetMethod("InkBounds",Instance).Invoke(hud,new object[]{n});
             Point p=hud.PointToScreen(new Point(r.Left+4,r.Top+7));
@@ -828,23 +828,15 @@ internal static class PaperUiTest
         t.GetField("_anim",Instance).SetValue(hud,0);
         t.GetField("_notice",Instance).SetValue(hud,null);
         t.GetMethod("RequestRender",Instance).Invoke(hud,null);
-        var input=new List<int>();
-        var local=t.GetMethod("SetLocalStory",Instance);
-        byte[] frame=new byte[5000];frame[20]=123;
-        local.Invoke(hud,new object[]{frame,new Action<int>(input.Add)});
-        for(int i=0;i<2;i++)
-        {
-            var r=(Rectangle)t.GetMethod("InkBounds",Instance).Invoke(hud,new object[]{i});
-            var me=new MouseEventArgs(MouseButtons.Left,1,r.Left+5,r.Top+8,0);
-            t.GetMethod("OnMouseDown",Instance).Invoke(hud,new object[]{me});
-            t.GetMethod("OnMouseUp",Instance).Invoke(hud,new object[]{me});
-        }
-        t.GetMethod("UpdatePaperFrame",Instance).Invoke(hud,null);
-        var visible=t.GetField("_paperFrame",Instance).GetValue(hud);
-        if(!input.SequenceEqual(new[]{0,1})||!((byte[])visible.GetType().GetField("Pixels",Instance).GetValue(visible)).SequenceEqual(frame))
-            throw new Exception("Local A/B routing or offline HUD refresh");
-        local.Invoke(hud,new object[]{null,null});
-        Console.WriteLine("PASS local-only adventure and A/B without device");
+        int requests=0;
+        var ev=t.GetEvent("OpenBooksRequested",Instance);
+        ev.GetAddMethod(true).Invoke(hud,new object[]{new Action(()=>requests++)});
+        var button=(Rectangle)t.GetMethod("InkBounds",Instance).Invoke(hud,new object[]{2});
+        var me=new MouseEventArgs(MouseButtons.Left,1,button.Left+5,button.Top+7,0);
+        t.GetMethod("OnMouseDown",Instance).Invoke(hud,new object[]{me});
+        t.GetMethod("OnMouseUp",Instance).Invoke(hud,new object[]{me});
+        if(requests!=1)throw new Exception("reader button");
+        Console.WriteLine("PASS third book icon opens the reader tab exactly once");
         Console.WriteLine("PASS A/B hit-test, FileDrop overlay, copy-only feedback and virtual feed preserves file");
     }
 

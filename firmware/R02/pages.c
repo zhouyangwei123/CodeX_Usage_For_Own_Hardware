@@ -8,7 +8,7 @@
 #include "static_qr_raster.h"
 
 enum { ACK_OK, ACK_FORMAT, ACK_ORDER, ACK_CRC, ACK_STORAGE };
-enum { ROW_BYTES = 25, KEY_DEBOUNCE_MS = 25, KEY_DOUBLE_MS = 400, KEY_LONG_MS = 2000, KEY_GAME_MS = 5000, KEY_B_MS = 600, BOOT_DISPLAY_MS = 3000 };
+enum { ROW_BYTES = 25, KEY_DEBOUNCE_MS = 25, KEY_DOUBLE_MS = 400, KEY_LONG_MS = 2000, KEY_READING_MS = 5000, KEY_B_MS = 1000, BOOT_DISPLAY_MS = 3000 };
 enum key_gesture { KEY_IDLE, KEY_FIRST_DOWN, KEY_WAIT_SECOND, KEY_SECOND_DOWN, KEY_LONG_HELD };
 _Static_assert(STARTUP_X_BYTE + STARTUP_ROW_BYTES <= ROW_BYTES, "startup width");
 _Static_assert(STARTUP_Y + STARTUP_ROWS <= R02_IMAGE_SIZE / ROW_BYTES, "startup height");
@@ -39,78 +39,62 @@ uint8_t r02_pages_take_reader_start(void)
     return request;
 }
 static InkState ink;
-#define ADVENTURE_PAGE 5u
-static uint8_t story_page[R02_IMAGE_SIZE], next_frame[R02_IMAGE_SIZE];
-static bool library;
+static uint8_t next_frame[R02_IMAGE_SIZE];
 static unsigned library_key;
-static bool streamed, have_base, slow, normal_drawing, extended;
-static uint8_t action, fast_count;
-static uint32_t host_tick, last_tick;
-static uint16_t expected;
+static bool have_base, slow, normal_drawing, extended;
+static uint8_t fast_count;
 static void single_click(void);
 static void double_click(void);
 static uint16_t revision;
-static bool restore_page, game, redraw, drawing, save_pending, save_fault, ignore_choice;
+static bool restore_page, reading, redraw, drawing, save_pending, save_fault, ignore_choice;
 static void ink_status(void)
 {
-    uint8_t packet[] = {1,game,drawing||redraw||normal_drawing,ink.room,ink.chapter,ink.item,ink.form,
-                        revision,revision>>8,save_fault,streamed,action,fast_count,display_fault,slow};
+    uint8_t packet[] = {1,reading,drawing||redraw||normal_drawing,ink.room,ink.chapter,ink.item,ink.form,
+                        revision,revision>>8,save_fault,0,0,fast_count,display_fault,slow};
     protocol_send(MSG_INK_STATE,packet,extended?sizeof(packet):10);
 }
-static void switch_game(void)
+static void switch_reading(void)
 {
-    game=!game; library=game;library_key=0; boot_auto=false; streamed=false; action=0; have_base=false;
-    redraw=game;
-    pending=!game;
-    restore_page=!game;
+    reading=!reading; library_key=0; boot_auto=false; have_base=false;
+    redraw=reading;
+    pending=!reading;
+    restore_page=!reading;
     ++revision;
     ink_status();
 }
 static void choose(bool b)
 {
-    if(!game || drawing || redraw || reader_mode) return;
-    if(streamed){
-        if(!action){action=b?2:1; ink_status();}
-        return;
-    }
-    if(library){
-        if(b && shelf_post())library=false;
-        else library_key=b?2:1;
-        ++revision;redraw=true;ink_status();return;
-    }
-    ink_choice(&ink,b);
+    if(!reading || drawing || redraw || reader_mode) return;
+    library_key=b?2:1;
     ++revision;
-    redraw=save_pending=true;
+    redraw=true;
     ink_status();
 }
 static void ink_control(const uint8_t *bytes,uint8_t length)
 {
-    host_tick=last_tick;
     if(length==4){
         unsigned op=bytes[0],v=bytes[1];
         uint16_t rev=bytes[2]|((uint16_t)bytes[3]<<8);
         if (op==0 && v==2) extended=true;
         if (op==6 && v<=1) slow=v!=0;
-        if (op==5 && rev==revision && v<2 && online && !game && !reader_mode && !normal_drawing &&
+        if (op==5 && rev==revision && v<2 && online && !reading && !reader_mode && !normal_drawing &&
             !pending && key_gesture==KEY_IDLE && !key_raw) {
             if(v)double_click();else single_click();
             ++revision;
         }
         if(op==1 && rev==revision && v<2 && key_gesture==KEY_IDLE && !key_raw){
-            if(game && !redraw && !drawing && !reader_mode) {
+            if(reading && !redraw && !drawing && !reader_mode) {
                 choose(v!=0);
                 return;
             }
-        } else if((op==4 || op==7) && v<2 && game!=(v!=0) && rev==revision && key_gesture==KEY_IDLE &&
+        } else if((op==7) && v<2 && reading!=(v!=0) && rev==revision && key_gesture==KEY_IDLE &&
                   !key_raw && !drawing && !redraw && !reader_mode && online){
-            switch_game();
-            if(op==4)library=false;
+            switch_reading();
             return;
         } else if((op==2 && v>0 && v<=5 && v!=ink.item) ||
                   (op==3 && v<=2 && v>ink.form)){
             if(op==2) ink.item=v; else ink.form=v;
             save_pending=true;
-            if(game && !streamed && !library && !ink.room)redraw=true;
         }
     }
     ink_status();
@@ -198,11 +182,10 @@ static void builtin_startup(void)
 
 void r02_pages_init(void)
 {
-    restore_page=game=redraw=drawing=save_pending=save_fault=ignore_choice=false;
+    restore_page=reading=redraw=drawing=save_pending=save_fault=ignore_choice=false;
     reader_start=0;
-    library=false;
-    extended=streamed=have_base=normal_drawing=slow=false;
-    fast_count=action=0;host_tick=last_tick=0;
+    extended=have_base=normal_drawing=slow=false;
+    fast_count=0;
     revision=0;
     if (!ink_load(&ink) || ink.chapter>=8 || ink.room>41 || ink.item>5 || ink.form>2)
         memset(&ink,0,sizeof(ink));
@@ -233,7 +216,7 @@ void r02_pages_init(void)
 void r02_pages_set_online(bool connected)
 {
     online = connected;
-    if (!online) { startup_return=false; extended=false; if(streamed) switch_game(); }
+    if (!online) { startup_return=false; extended=false; }
 }
 
 void r02_pages_set_reader(bool enabled) { if(enabled)shelf_close(); reader_mode = enabled; }
@@ -290,7 +273,7 @@ bool r02_pages_take_long_press(void)
 void r02_pages_resume(void)
 {
     incoming.active = false;
-    have_base=false; redraw=game;library_key=0;
+    have_base=false; redraw=reading;library_key=0;
     displayed = 0xffu;
     displayed_crc = 0;
     boot_auto = false;
@@ -320,10 +303,10 @@ void r02_pages_key(bool down, uint32_t tick)
             second_candidate = false;
         } else if ((key_gesture == KEY_FIRST_DOWN || key_gesture == KEY_SECOND_DOWN) &&
                    key_changed - pressed_since >= KEY_LONG_MS) {
-            if (!reader_mode && key_changed - pressed_since >= KEY_GAME_MS) switch_game();
+            if (!reader_mode && key_changed - pressed_since >= KEY_READING_MS) switch_reading();
             else if (reader_mode) long_press = true; /* exit only; CDC entry is host-only */
             key_gesture = KEY_IDLE;
-        } else if (game && key_gesture == KEY_FIRST_DOWN) {
+        } else if (reading && key_gesture == KEY_FIRST_DOWN) {
             if(!ignore_choice) choose(key_changed - pressed_since >= KEY_B_MS);
             key_gesture = KEY_IDLE;
         } else if (key_gesture == KEY_FIRST_DOWN) {
@@ -335,13 +318,13 @@ void r02_pages_key(bool down, uint32_t tick)
         }
     }
     if (key_raw && key_stable && (key_gesture == KEY_FIRST_DOWN || key_gesture == KEY_SECOND_DOWN) &&
-        tick - pressed_since >= (reader_mode ? KEY_LONG_MS : KEY_GAME_MS)) {
+        tick - pressed_since >= (reader_mode ? KEY_LONG_MS : KEY_READING_MS)) {
         key_gesture = KEY_LONG_HELD;
         if(reader_mode) long_press=true;
-        else switch_game();
+        else switch_reading();
     }
     uint32_t held=(key_raw && key_stable)?tick-pressed_since:0;
-    r02_led_hold(held>=KEY_LONG_MS ? 2 : (game && held>=KEY_B_MS ? 1 : 0));
+    r02_led_hold(held>=KEY_LONG_MS ? 2 : (reading && held>=KEY_B_MS ? 1 : 0));
     if (key_gesture != KEY_WAIT_SECOND) return;
 
     /* Let an in-window second edge settle. A rejected bounce releases the single. */
@@ -356,10 +339,7 @@ void r02_pages_key(bool down, uint32_t tick)
 
 static uint8_t begin(const uint8_t *bytes, uint8_t length)
 {
-    if (length==10 && bytes[0]==ADVENTURE_PAGE && bytes[1]==0){
-        expected=read16(bytes+8);
-        if(!online||reader_mode||drawing||redraw||normal_drawing||expected!=revision)return ACK_ORDER;
-    } else if (length != 8 || bytes[0] > R02_STARTUP_PAGE || bytes[1] > 1 ||
+    if (length != 8 || bytes[0] > R02_STARTUP_PAGE || bytes[1] > 1 ||
         (bytes[1] && bytes[0] != R02_NOTE_PAGE))
         return ACK_FORMAT;
     incoming.page = bytes[0];
@@ -392,16 +372,6 @@ static uint8_t finish(const uint8_t *bytes, uint8_t length)
     unsigned size = transfer_size(page);
     if (incoming.offset != size) return ACK_ORDER;
     if (r02_crc32(incoming.bitmap, size) != incoming.crc) return ACK_CRC;
-    if(page==ADVENTURE_PAGE){
-        if(!online || drawing || redraw || normal_drawing || reader_mode || expected!=revision)return ACK_ORDER;
-        if(!streamed) have_base=false;
-        memcpy(story_page,incoming.bitmap,R02_IMAGE_SIZE);
-        boot_auto=false; action=0;
-        library=false;game=streamed=redraw=extended=true;
-        host_tick=last_tick;
-        ++revision;
-        return ACK_OK;
-    }
     if (page == R02_STARTUP_PAGE) {
         uint8_t text_length = incoming.bitmap[R02_IMAGE_SIZE];
         if (text_length == 0 || text_length > R02_STARTUP_TEXT_MAX) return ACK_FORMAT;
@@ -427,7 +397,13 @@ void r02_pages_message(uint8_t type, const uint8_t *bytes, uint8_t length)
     uint16_t id = 0;
     switch (type) {
         case MSG_SHELF:
-            shelf_request(bytes,length,library || reader_mode);
+            shelf_request(bytes,length,reader_mode || drawing || redraw ||
+                (length && bytes[0]!=0 && normal_drawing) ||
+                (reading && length && bytes[0]!=6 && bytes[0]!=8));
+            if(shelf_take_open()){
+                if(!reading)switch_reading();
+                else {library_key=0;redraw=true;++revision;ink_status();}
+            }
             return;
         case MSG_READER_ENTER: {
             /* Only explicit host commands can initiate CDC -> MSC. T is a
@@ -472,32 +448,27 @@ void r02_pages_message(uint8_t type, const uint8_t *bytes, uint8_t length)
                      (uint8_t)incoming.offset, (uint8_t)(incoming.offset >> 8)};
     protocol_send(MSG_ACK, ack, sizeof(ack));
     if (type == MSG_PAPER_END && result == ACK_OK) {
-        if (incoming.show && !game && !restore_page) {
+        if (incoming.show && !reading && !restore_page) {
             boot_auto = false;
             select_page(incoming.page);
         }
         if (incoming.page == R02_STARTUP_PAGE) send_startup_text();
-        if (incoming.page == ADVENTURE_PAGE) ink_status();
     }
 }
 
 void r02_pages_poll(uint32_t tick, void (*idle)(void))
 {
-    last_tick=tick;
     shelf_tick();
-    if(streamed && tick-host_tick>20000u) switch_game();
     if(save_pending){
         save_fault=!ink_store(&ink);
         save_pending=false;
-        if(!game) ink_status();
+        if(!reading) ink_status();
     }
-    if(game){
+    if(reading){
         if(redraw){
             drawing=true; redraw=false;
-            if(streamed)memcpy(next_frame,story_page,R02_IMAGE_SIZE);
-            else {
-                if(library && !shelf_draw(library_key,next_frame))library=false;
-                if(!library)ink_render(&ink,next_frame,save_fault);
+            if(!shelf_draw(library_key,next_frame)){
+                drawing=false;switch_reading();return;
             }
             if(!have_base || display_fault || memcmp(next_frame,refresh_image,R02_IMAGE_SIZE)){
                 bool partial=have_base && !slow && fast_count<7 && !display_fault;
@@ -509,7 +480,7 @@ void r02_pages_poll(uint32_t tick, void (*idle)(void))
                     ok=r02_panel_refresh(next_frame,idle);
                 }
                 display_fault=!ok;
-                have_base=ok && game;
+                have_base=ok && reading;
                 if(have_base)memcpy(refresh_image,next_frame,R02_IMAGE_SIZE);
             }
             drawing=false;

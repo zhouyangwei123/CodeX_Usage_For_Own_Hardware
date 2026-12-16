@@ -8,6 +8,8 @@ if($LASTEXITCODE){throw 'mock board compilation'}
 Copy-Item "$repo\host\release\CodexToolsHost.exe" $out -Force
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror+ "/r:$out\CodexToolsHost.exe" "/out:$out\CardTests.exe" "$PSScriptRoot\CardTests.cs"
 if($LASTEXITCODE){throw 'test compilation'}
-$story=Get-ChildItem "$repo\host\stories\examples" -Filter '*.ink.json' | Select-Object -First 1
-& "$out\CardTests.exe" $out $story.FullName
+$sample=(Get-ChildItem "$repo\examples\books" -Filter '*.txt' | Select-Object -First 1).FullName
+& python "$PSScriptRoot\book_fixtures.py" $out $sample
+if($LASTEXITCODE){throw 'ebook fixtures'}
+& "$out\CardTests.exe" $out $sample "$out\fixture.epub" "$out\fixture.mobi"
 if($LASTEXITCODE){throw 'card integration'}

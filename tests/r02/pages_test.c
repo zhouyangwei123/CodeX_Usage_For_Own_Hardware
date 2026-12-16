@@ -167,14 +167,15 @@ static void shelf_test(void)
     put32(mock_sd+32*512+4*8194,0xfffffff);
     memcpy(file,"R02INK13",8);put32(file+8,421);
     uint8_t pack[6*4096]={0},msg[128]={1};
-    for(int i=0;i<4;i++){
-        unsigned index=1+i*10;
-        put32(pack+i*8+4,index);
-        uint8_t *p=pack+index*512;p[0]=83+i;
-        put32(p+5000,r02_crc32(p,5000));
+    put32(pack,0x314b4245);put32(pack+4,2);put32(pack+8,1);put32(pack+12,2);put32(pack+16,3);
+    put16(pack+512,'A');put16(pack+514,'B');pack[516]=pack[517]=8;
+    pack[1024]=128;pack[1056]=64;
+    for(unsigned j=0;j<2;j++){
+        uint8_t *row=pack+1536+j*8;
+        put32(row,4096+j*2);put16(row+4,2);
+        put16(pack+4096+j*2,'A'+j);put16(row+6,r02_crc32(pack+4096+j*2,2));
     }
-    put16(pack+16,3);put16(pack+18,65535);put16(pack+24,2);put16(pack+26,65535);
-    put32(msg+4,0x334b4e49);put32(msg+44,6);put32(msg+48,4);
+    put32(msg+4,0x314b4245);put32(msg+44,6);put32(msg+48,4);
     uint32_t sum=0;
     for(unsigned k=0;k<6;k++)sum=((sum<<1)|(sum>>31))^r02_crc32(pack+4096*k,4096);
     put32(msg+40,sum);
@@ -192,26 +193,24 @@ static void shelf_test(void)
         msg[0]=0;shelf_request(msg,4,false);assert(frame[4]==0 && frame[10]==33+s);
     }
     puts("PASS card double-title upload, unpublished partial package and readback");
-    assert(shelf_draw(0,image) && image[0]==83);
-    assert(shelf_draw(1,image) && shelf_draw(2,image) && image[0]==85);
-    assert(shelf_draw(1,image) && image[0]==86);
-    shelf_close();
-    assert(shelf_draw(0,image) && shelf_draw(2,image) && image[0]==85);
-    assert(shelf_draw(2,image) && image[0]==83);
-    assert(shelf_draw(1,image) && shelf_draw(2,image) && image[0]==86);
-    assert(shelf_draw(1,image) && image[0]==85);
-    file[(1+8190+1)*512+48]^=1;
-    shelf_close();assert(shelf_draw(0,image) && shelf_draw(1,image) && shelf_draw(2,image) && image[0]==86);
-    assert(shelf_draw(2,image) && shelf_draw(1,image) && shelf_post());
+    assert(shelf_draw(0,image) && image[151]==247);
+    assert(shelf_draw(2,image) && image[151]==247);
+    assert(shelf_draw(1,image) && image[151]==251);
+    assert(shelf_draw(1,image) && image[151]==251);
+    shelf_close();assert(shelf_draw(0,image) && image[151]==251);
+    assert(shelf_draw(2,image) && image[151]==247);
+    file[(1+1)*512+48]^=1;
+    shelf_close();assert(shelf_draw(0,image) && image[151]==251);
+    assert(shelf_draw(2,image));
     mock_removed=true;shelf_tick();assert(!shelf_draw(0,image));mock_removed=false;
-    puts("PASS offline A/B, power cycle, independent progress, torn save, eject fallback");
+    puts("PASS UTF16 glyphs, first/last page, bookmark restart, torn save and card removal");
     /* Place the directory entry in a later root cluster and split the
        story across a cluster boundary in the middle of a 5,000 byte frame. */
     memcpy(mock_sd+(128+8198*8)*512,dir,32);memset(dir,0xe5,8*512);
     put32(mock_sd+32*512+4*2,8200);
     memcpy(mock_sd+(128+8199*8)*512,file+8*512,8*512);
     put32(mock_sd+32*512+4*3,8201);put32(mock_sd+32*512+4*8201,5);
-    assert(shelf_draw(0,image) && image[0]==83);
+    assert(shelf_draw(0,image) && image[151]==247);
     shelf_close();
     puts("PASS chained root directory and fragmented library file");
     mock_sd[32*512+4*6]=32;
@@ -222,7 +221,7 @@ static void shelf_test(void)
     dir[0]=0x85;dir[32]=0xc0;dir[33]=3;dir[35]=10;
     put32(dir+40,65536*512);put32(dir+52,3);put32(dir+56,65536*512);
     dir[64]=0xc1;for(unsigned j=0;j<10;j++)dir[66+j*2]="R02INK.BIN"[j];
-    assert(shelf_draw(0,image) && image[0]==83);
+    assert(shelf_draw(0,image) && image[151]==247);
     shelf_close();free(mock_sd);mock_sd=NULL;
     puts("PASS rejects invalid FAT chain and locates contiguous exFAT");
 }
@@ -449,39 +448,8 @@ int main(int argc, char **argv)
     r02_pages_key(false,7700);r02_pages_key(false,7725);
     assert(!r02_pages_take_long_press());
     r02_pages_poll(7800,idle);r02_pages_message(MSG_INK_CTRL,NULL,0);
-    assert(type==MSG_INK_STATE && frame[1]==1 && frame[3]==0);
-    int held_draws=draws;
-    uint8_t cmd[]={1,0,frame[7],frame[8]};
-    r02_pages_message(MSG_INK_CTRL,cmd,4);r02_pages_poll(8000,idle);
-    r02_pages_message(MSG_INK_CTRL,cmd,4); /* delayed duplicate */
-    assert(frame[3]==2 && draws==held_draws+1);
-    click(8200);r02_pages_poll(8400,idle);assert(kept.room==3);
-    r02_pages_key(true,8500);r02_pages_key(true,8530);
-    r02_pages_key(false,9100);r02_pages_key(false,9130);
-    r02_pages_poll(9200,idle);
-    assert(kept.room==6 && kept.cards==2);
-    uint8_t pet[]={2,4,0,0};
-    r02_pages_message(MSG_INK_CTRL,pet,4);r02_pages_poll(9300,idle);
-    assert(kept.item==4);
-    held_draws=draws;
-    assert(send_image(2,1,crc,R02_IMAGE_SIZE)==0);
-    r02_pages_poll(9450,idle);assert(draws==held_draws);
-    expect_status(3,3,29);
-    r02_pages_key(true,9500);r02_pages_key(true,9530);
-    r02_pages_key(false,14501);r02_pages_key(false,14531);
-    r02_pages_poll(14600,idle);assert(!r02_pages_take_long_press());
-    assert(draws==held_draws+1);
-    expect_status(3,3,29);
-    r02_pages_init();r02_pages_message(MSG_INK_CTRL,NULL,0);
-    assert(frame[3]==6 && frame[5]==4 && frame[1]==0);
-    r02_pages_set_online(true);
-    uint8_t remote[]={4,1,frame[7],frame[8]};
-    r02_pages_message(MSG_INK_CTRL,remote,4);
-    r02_pages_poll(14700,idle);
-    assert(type==MSG_INK_STATE && frame[1] && frame[3]==6);
-    r02_pages_set_reader(true);r02_pages_set_reader(false);r02_pages_resume();
-    r02_pages_poll(14800,idle);assert(type==MSG_INK_STATE && frame[1] && frame[3]==6);
-    puts("PASS game is restored after host-triggered MSC");
+    assert(type==MSG_INK_STATE && frame[1]==0);
+    puts("PASS missing book returns to statistics without entering a game");
     r02_pages_init();r02_pages_set_online(true);r02_pages_poll(15000,idle);
     uint8_t ordinary[]={5,0,0,0};
     r02_pages_message(MSG_INK_CTRL,ordinary,4);r02_pages_poll(15001,idle);expect_status(4,4,28);
@@ -491,17 +459,10 @@ int main(int argc, char **argv)
     r02_pages_message(MSG_INK_CTRL,ordinary,4);r02_pages_poll(15003,idle);expect_status(4,4,28);
     puts("PASS normal A single, B double, A return");
     r02_pages_message(MSG_INK_CTRL,NULL,0);
-    assert(!send_image(5,0,crc,R02_IMAGE_SIZE)); r02_pages_poll(15004,idle);
-    assert(frame_length==15 && frame[10] && !frame[12] && !memcmp(image,shown_bitmap,5000));
-    click(15005);assert(frame[11]==1);click(15200);assert(frame[11]==1);
-    for(unsigned i=1;i<=8;i++){
-        image[3]^=1u;assert(!send_image(5,0,r02_crc32(image,5000),5000));
-        r02_pages_poll(15700+i,idle);
-        assert(!frame[11] && frame[12]==i%8);
-    }
-    r02_pages_poll(37000,idle);expect_status(4,4,28);
-    puts("PASS host story RAM, action latch, differential cycle and heartbeat exit");
-    puts("PASS 5s mode, 600ms choice, remote revision, feed, restore and background transfer");
+    uint8_t retired[10]={5};
+    r02_pages_message(MSG_PAPER_BEGIN,retired,sizeof(retired));
+    assert(last_ack[1]!=0);
+    puts("PASS retired story frames rejected");
     puts("PASS release-based double-click gap, boundary debounce, consumed release, and tick wrap");
     puts("PASS boot hold, double-click recall, single-click return, transfer CRC, startup text and note restore");
     shelf_test();

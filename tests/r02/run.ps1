@@ -2,7 +2,7 @@ param([string]$FirmwareDirectory, [switch]$FirmwareOnly)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $FirmwareOnly) {
-    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.14' }
+    if (-not $FirmwareDirectory) { $FirmwareDirectory = Join-Path $repo 'artifacts\r02-firmware\0.15' }
     $FirmwareDirectory = (Resolve-Path -LiteralPath $FirmwareDirectory).Path
 }
 $out = Join-Path $repo 'artifacts\r02-tests'
@@ -20,14 +20,6 @@ $bootBitmap = Join-Path $out 'firmware-startup-default.bin'
 $qrBitmap = Join-Path $out 'firmware-static-qr.bin'
 & "$out\firmware-pages.exe" $bootBitmap "$repo\host\assets\wechat-qr.bin" $qrBitmap
 if ($LASTEXITCODE -ne 0) { throw 'R0.2 firmware page tests failed' }
-
-& gcc -std=c11 -Wall -Wextra -Werror -O2 "-I$paper" "$PSScriptRoot\ink_frames.c" "$paper\ink.c" -o "$out\ink-frames.exe"
-if ($LASTEXITCODE -ne 0) { throw 'Ink Post renderer compilation failed' }
-Push-Location $out
-try {
-    & "$out\ink-frames.exe"
-    if ($LASTEXITCODE -ne 0) { throw 'Ink Post renderer checks failed' }
-} finally { Pop-Location }
 
 $readerSources = @("$PSScriptRoot\reader_test.c", "$paper\reader.c", "$paper\reader_ui.c", "$paper\usb_msc.c")
 & gcc -std=c11 -Wextra -Wall -Werror "-I$paper" $readerSources -o "$out\firmware-reader.exe"
@@ -53,7 +45,7 @@ if ($FirmwareOnly) { return }
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 Copy-Item -LiteralPath "$repo\host\release\CodexToolsHost.exe" -Destination "$out\CodexToolsHost.exe" -Force
-foreach ($case in @('UsbRecoveryTests', 'PaperHostTests', 'PaperUiTest', 'StoryTests')) {
+foreach ($case in @('UsbRecoveryTests', 'PaperHostTests', 'PaperUiTest')) {
     $fixtures = @()
     if ($case -eq 'PaperHostTests') { $fixtures += Join-Path $repo 'host\src\Tests\FakeSources.cs' }
     & $csc /nologo /warnaserror+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
@@ -61,11 +53,6 @@ foreach ($case in @('UsbRecoveryTests', 'PaperHostTests', 'PaperUiTest', 'StoryT
     if ($LASTEXITCODE -ne 0) { throw "$case compilation failed" }
     if ($case -eq 'UsbRecoveryTests') { & "$out\$case.exe" $FirmwareDirectory "$out\backups" }
     elseif ($case -eq 'PaperHostTests') { & "$out\$case.exe" "$out\previews" $bootBitmap }
-    elseif ($case -eq 'StoryTests') {
-        $compiled = @(Get-ChildItem -LiteralPath "$repo\host\stories" -Filter '*.ink.json')
-        if ($compiled.Count -ne 1) { throw 'Expected one bundled story' }
-        & "$out\$case.exe" "$out\previews" $compiled[0].FullName
-    }
     else { & "$out\$case.exe" "$out\previews" }
     if ($LASTEXITCODE -ne 0) { throw "$case failed" }
 }

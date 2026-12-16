@@ -28,7 +28,6 @@ namespace CodexToolsHost.Paper
     {
         private readonly object _inkGate = new object();
         private DateTime _nextInk;
-        internal volatile bool ReadingRemote;
         private string _foodFile;
         private byte _food;
         internal bool CanOpenReader
@@ -53,7 +52,7 @@ namespace CodexToolsHost.Paper
         {
             var ink=CurrentInk;
             return CanOpenReader && ink!=null && !ink.Busy &&
-                (ink.Playing==game || _bridge.Paper.InkCommand(4,(byte)(game?1:0),ink.Revision));
+                (ink.Playing==game || _bridge.Paper.InkCommand((byte)(CanReadBooks?7:4),(byte)(game?1:0),ink.Revision));
         }
         private bool InkReady
         {
@@ -139,11 +138,11 @@ namespace CodexToolsHost.Paper
             if(!InkReady || DateTime.UtcNow<_nextInk)return;
             _nextInk=DateTime.UtcNow.AddSeconds(1);
             var ink=CurrentInk;
-            if(ink!=null && !ink.Busy && ink.Streamed && !ReadingRemote)
+            if(ink!=null && !ink.Busy && ink.Streamed)
             {
                 SetInkMode(false);return;
             }
-            if(ink!=null && !ink.Busy && !ink.SaveFailed)
+            if(!CanReadBooks && ink!=null && !ink.Busy && !ink.SaveFailed)
             {
                 lock(_inkGate)
                 {

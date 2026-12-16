@@ -66,16 +66,8 @@ namespace CodexToolsHost.UI
         private DateTimeOffset _refreshDeadline;
         private volatile bool _shutdown;
         private bool IsPixel { get { return AppConfig.NormalizeQuotaHudStyle(_config.QuotaHudStyle) == "pixel"; } }
-        internal Action<int> LocalStory;
-        private PaperFrame _storyFrame;
-        internal void SetLocalStory(byte[] pixels,Action<int> press)
-        {
-            bool resize=(LocalStory==null)!=(press==null);
-            LocalStory=press;
-            _storyFrame=pixels==null?null:new PaperFrame(pixels);
-            if(resize)ApplyDisplaySettings();else {UpdatePaperFrame();RequestRender();}
-        }
-        private bool IsPaper { get { return _paper != null && (LocalStory!=null || _config.QuotaHudStyle == "paper"); } }
+        internal event Action OpenBooksRequested;
+        private bool IsPaper { get { return _paper != null && _config.QuotaHudStyle == "paper"; } }
         private bool ShowsGemini { get { return _bridge.UsesPaper && _antigravity != null && (IsPaper || IsPixel || _usage != null); } }
         private PaperFrame _paperFrame;
         private string _paperMessage;
@@ -434,7 +426,7 @@ namespace CodexToolsHost.UI
             if (message.Msg == WM_NCLBUTTONDBLCLK)
             {
                 /* HTCAPTION 用于拖动，但不能把双击转成系统最大化/全屏动作。 */
-                if (!_shutdown && IsPaper && LocalStory==null &&
+                if (!_shutdown && IsPaper &&
                     PaperHudRenderer.PanelBounds(ContentSize).Contains(PointToClient(ScreenPoint(message.LParam))))
                 {
                     Action openEditor = IsShowingPaperNote() ? PaperNoteEditRequested : PaperStartupOrReceiptRequested;
@@ -740,7 +732,7 @@ namespace CodexToolsHost.UI
 
         private void SavePosition()
         {
-            if (LocalStory!=null || (_shutdown && IsDisposed) || WindowState != FormWindowState.Normal) return;
+            if ((_shutdown && IsDisposed) || WindowState != FormWindowState.Normal) return;
             try
             {
                 _config.QuotaHudX = Left;
@@ -816,8 +808,7 @@ namespace CodexToolsHost.UI
         {
             PaperFrame frame;
             string message;
-            if (_storyFrame!=null){frame=_storyFrame;message=null;}
-            else if (ShowGameUsage)
+            if (ShowGameUsage)
             {
                 var pixels=PaperRender.TokenDetail(_paper.Usage,DateTimeOffset.Now);
                 uint crc=PaperClient.Crc32(pixels);

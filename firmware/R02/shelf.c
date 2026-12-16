@@ -1,12 +1,12 @@
 /* R02INK.BIN is a normal, PC-preallocated 32 MiB file. Never edit FAT,
- * directory or partition sectors. Only use an preallocated extent
+ * directory or partition sectors. Only use a preallocated extent
  * after validating its name, size, allocation and the file marker. */
 #include "shelf.h"
 #include "sdcard.h"
 #include "protocol.h"
 #include <string.h>
 
-enum { SECTORS=65536, SLOTS=8, STRIDE=8190, BLOCK=4096, MAGIC=0x334b4e49 };
+enum { SECTORS=65536, SLOTS=8, STRIDE=8190, BLOCK=4096, LEGACY=0x334b4e49, MAGIC=0x314b4245 };
 enum { OK, NO_CARD, IO, NO_FILE, FRAGMENT, NOT_READY, EMPTY, INVALID, BUSY, STALE };
 typedef struct {
     uint32_t magic;
@@ -19,8 +19,11 @@ static uint8_t scratch[5120], block[BLOCK];
 static uint32_t first, capacity, volume_id, uploading, written, filled, rolling;
 static Book target, book;
 static Save progress;
-static unsigned slot, phase;
-static uint16_t edges[2];
+static unsigned slot;
+static bool requested;
+static uint32_t latest;
+static bool validate_text(unsigned s,const Book *b,unsigned page,uint8_t *dest);
+bool shelf_take_open(void){bool x=requested;requested=false;return x;}
 static bool frozen;
 static void noop(void){}
 static uint32_t u32(const uint8_t *p){uint32_t x;memcpy(&x,p,4);return x;}
@@ -158,14 +161,16 @@ static uint32_t base(unsigned s){return 1+s*STRIDE;}
 static bool valid(const Book *b)
 {
     return b->magic==MAGIC && b->blocks>0 && b->blocks<=(STRIDE-3)/8 &&
-        b->nodes>2 && b->nodes<=16384 && b->nodes<=b->blocks*512;
+        b->nodes>2 && b->nodes<=65536 && b->nodes<=b->blocks*512;
 }
 static unsigned inspect(unsigned s,Book *b,Save *v)
 {
     if(!load(base(s),3))return IO;
     if(!u32(scratch))return EMPTY;
     memcpy(b,scratch,sizeof(*b));
-    if(!valid(b) || u32(scratch+48)!=r02_crc32(scratch,48))return INVALID;
+    if(u32(scratch+48)!=r02_crc32(scratch,48))return INVALID;
+    if(b->magic==LEGACY){*v=(Save){0,0};return OK;}
+    if(!valid(b))return INVALID;
     *v=(Save){0,2};
     for(unsigned i=1;i<=2;i++){
         uint8_t *p=scratch+512*i;
@@ -181,11 +186,28 @@ static bool store(unsigned s,unsigned sector,unsigned n)
     return !frozen && marked() && file_io(lba,n,block,true) && load(lba,n) &&
            !memcmp(block,scratch,512*n);
 }
+static bool newest(void)
+{
+    latest=0;
+    bool found=false;
+    for(unsigned i=0;i<SLOTS;i++){
+        Book b;Save v;
+        unsigned e=inspect(i,&b,&v);
+        if(e==IO)return false;
+        if(e || b.magic!=MAGIC || (found && v.seq<=latest))continue;
+        slot=i;book=b;progress=v;latest=v.seq;found=true;
+    }
+    return found;
+}
 static bool record(unsigned s,const Book *b,Save *v,unsigned node)
 {
-    if(node==v->node)return true;
     if(node<2 || node>=b->nodes || v->seq==UINT32_MAX || uploading)return false;
-    Save next={v->seq+1,node};
+    /* Global order remembers the last opened title. Opposite parity
+       always leaves this book's previous valid bookmark untouched. */
+    if(latest>=UINT32_MAX-2)return false;
+    Save next={latest+1,node};
+    if(((next.seq^v->seq)&1)==0)next.seq++;
+    latest=next.seq;
     memset(block,0,512);memcpy(block,b,40);memcpy(block+40,&next,8);
     put(block+48,r02_crc32(block,48));
     if(!store(s,1+(next.seq&1),1))return false;
@@ -196,7 +218,7 @@ static bool record(unsigned s,const Book *b,Save *v,unsigned node)
 void shelf_request(const uint8_t *p,unsigned n,bool busy)
 {
     if(n<4)return;
-    uint8_t out[66]={0}; memcpy(out,p,4);
+    uint8_t out[128]={0}; memcpy(out,p,4);
     unsigned op=p[0],s=p[1],len=5;
     Book b;Save v;
     unsigned err=INVALID;
@@ -216,6 +238,11 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         out[5]=busy;
         if(!err){memcpy(out+6,&b,48);memcpy(out+54,&v,8);}
         put(out+62,volume_id);len=66;
+    }else if(op==8 && n==8 && !err && b.magic==MAGIC){
+        unsigned off=u32(p+4);
+        if(off>b.blocks*BLOCK-120 || off%120 || off>262144)err=INVALID;
+        else if(!load(base(s)+3+off/512,1+((off%512)>392)))err=IO;
+        else {memcpy(out+5,scratch+off%512,120);len=125;}
     }else if(busy)err=BUSY;
     else if(op==1 && n==52 && err==EMPTY){
         memcpy(&target,p+4,48);
@@ -226,48 +253,114 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         memset(block,0,512);memcpy(block,&target,48);put(block+48,r02_crc32(block,48));
         err=store(s,0,1)?OK:IO;
         uploading=0;
-    }else if(op==4 && n==52 && !err){
+    }else if((op==6 || op==7) && n==52 && !err && b.magic==MAGIC){
         if(memcmp(&b,p+4,40) || v.seq!=u32(p+44))err=STALE;
-        else if(!record(s,&b,&v,u32(p+48)))err=IO;
+        else if(op==7){
+            if(u32(p+48)!=0x544C4544 || uploading)err=INVALID;
+            else { memset(block,0,512);if(!store(s,0,1))err=IO; }
+        }else{
+            unsigned page=u32(p+48);
+            if(!newest() || !validate_text(s,&b,page,NULL))err=INVALID;
+            else if(!record(s,&b,&v,page))err=IO;
+            else requested=true;
+        }
     }else if(op==5){uploading=0;err=OK;}
     else err=INVALID;
 done:
     out[4]=err;protocol_send(MSG_SHELF_STATE,out,len);
 }
-/* 0=closed, 1=title, 2=on-board short story entrance, 3=reading. */
-bool shelf_post(void){return phase==2;}
-static bool find(unsigned start)
+
+/* Each page contains real UTF-16 text, not a 5000-byte raster.
+   Only glyphs needed by this title are present. The sorted Unicode index
+   is kept in RAM and glyph bitmaps are fetched by sector on demand. */
+static uint8_t alphabet[30720];
+static uint32_t glyphs, font, directory;
+static void dot(uint8_t *dst,unsigned x,unsigned y)
 {
-    for(unsigned i=start;i<SLOTS;i++){
-        if(!inspect(i,&book,&progress)){slot=i;phase=1;return true;}
+    if(x<200 && y<200)dst[25*y+x/8]&=~(128u>>(x%8));
+}
+static void footer(uint8_t *dst,unsigned page,unsigned pages)
+{
+    const uint8_t digits[11][5]={
+        {62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{33,65,69,75,49},
+        {24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},
+        {54,73,73,73,54},{6,73,73,41,30},{32,16,8,4,2}};
+    uint8_t seq[11];unsigned count=0;
+    do{seq[count++]=pages%10;pages/=10;}while(pages);
+    seq[count++]=10;
+    do{seq[count++]=page%10;page/=10;}while(page);
+    unsigned x=100-4*count;
+    while(count){
+        const uint8_t *d=digits[seq[--count]];
+        for(unsigned i=0;i<5;i++)for(unsigned y=0;y<7;y++)
+            if(d[i]&(1u<<y))dot(dst,x+i,187+y);
+        x+=8;
     }
-    return false;
+}
+static bool validate_text(unsigned s,const Book *b,unsigned page,uint8_t *dest)
+{
+    uint32_t data=base(s)+3,total=b->blocks*8u;
+    if(page<2 || page>=b->nodes || b->magic!=MAGIC)return false;
+    if(!dest || !glyphs || s!=slot){
+        if(!load(data,1) || u32(scratch)!=MAGIC)return false;
+        uint32_t count=u32(scratch+4),dict=u32(scratch+8);
+        uint32_t f=u32(scratch+12),d=u32(scratch+16);
+        if(!count || count>10240 || !dict || dict>=total || f>=total || d>=total ||
+           dict+(count*3+511)/512>f || f+(count+15)/16>d || d+(b->nodes+61)/64>total)return false;
+        if(dest){
+            glyphs=0;
+            for(unsigned off=0;off<count*3;off+=5120){
+                unsigned take=(count*3-off+511)/512;
+                if(take>10)take=10;
+                if(!load(data+dict+off/512,take))return false;
+                memcpy(alphabet+off,scratch,512*take);
+            }
+            glyphs=count;font=f;directory=d;
+        }
+        if(!dest)return true;
+    }
+    unsigned i=page-2;
+    if(!load(data+directory+i/64,1))return false;
+    const uint8_t *entry=scratch+8*(i%64);
+    uint32_t pos=u32(entry),n=u16(entry+4),crc=u16(entry+6);
+    if(!n || n>480 || (n&1) || pos>total*512-n || pos<directory*512)return false;
+    if(!load(data+pos/512,1+((pos%512+n)>512)))return false;
+    uint8_t text[480];memcpy(text,scratch+pos%512,n);
+    if((r02_crc32(text,n)&65535u)!=crc)return false;
+    memset(dest,255,R02_IMAGE_SIZE);
+    unsigned x=12,y=6,cache=UINT32_MAX;
+    for(i=0;i<n;i+=2){
+        unsigned code=u16(text+i);
+        if(code==10){x=12;y+=20;continue;}
+        unsigned lo=0,hi=glyphs;
+        while(lo<hi){
+            unsigned mid=lo+(hi-lo)/2;
+            if(u16(alphabet+2*mid)<code)lo=mid+1;else hi=mid;
+        }
+        if(lo==glyphs || u16(alphabet+2*lo)!=code)return false;
+        unsigned width=alphabet[2*glyphs+lo];
+        if((width!=8 && width!=16) || x+width>188 || y>166)return false;
+        if(cache!=lo/16){
+            cache=lo/16;
+            if(!load(data+font+cache,1))return false;
+        }
+        const uint8_t *g=scratch+(lo%16)*32;
+        for(unsigned r=0;r<16;r++)for(unsigned col=0;col<width;col++)
+            if(g[2*r+col/8]&(128u>>(col%8)))dot(dest,x+col,y+r);
+        x+=width;
+    }
+    footer(dest,page-1,b->nodes-2);
+    return true;
 }
 bool shelf_draw(unsigned key,uint8_t *pixels)
 {
-    bool playing=key && phase==3;
-    if(!key){
-        uploading=0;
-        if(mount() || !find(0))return false;
-    }else{
-        if(!marked())return false;
-        if(phase==1 && key==1){if(!find(slot+1))phase=2;}
-        else if(phase==2){if(!find(0))return false;}
-        else if(phase==1)phase=3;
-    }
-    unsigned node=phase==1?0:phase==2?1:progress.node;
-    if(playing){
-        node=edges[key-1];
-        if(node==65535){phase=1;node=0;}
-    }
-    uint32_t data=base(slot)+3;
-    if(node>=book.nodes || !load(data+node/64,1))return false;
-    uint8_t *row=scratch+8*(node%64);
-    memcpy(edges,row,4);
-    uint32_t image=u32(row+4);
-    if(book.blocks<2 || image>book.blocks*8-10 || !load(data+image,10) ||
-       r02_crc32(scratch,5000)!=u32(scratch+5000))return false;
-    memcpy(pixels,scratch,5000);
-    if(phase==3 && !record(slot,&book,&progress,node))return false;
-    return true;
+    if(key==0){
+        if(uploading || mount() || !newest())return false;
+        glyphs=0;
+    }else if(!marked())return false;
+    unsigned page=progress.node;
+    if(key==1 && page+1<book.nodes)page++;
+    if(key==2 && page>2)page--;
+    if(!validate_text(slot,&book,page,pixels))return false;
+    return page==progress.node || record(slot,&book,&progress,page);
 }

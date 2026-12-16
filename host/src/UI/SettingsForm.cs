@@ -106,6 +106,8 @@ namespace CodexToolsHost.UI
         private int _hudDirtyFields;
         private bool _loadingHudSettings;
         private TabControl _tabs;
+        private TabPage _booksPage;
+        private ReaderPanel _books;
         private TabPage _paperPage;
         private PaperSettingsPanel _paperPanel;
         private Button[] _navigationButtons;
@@ -247,9 +249,16 @@ namespace CodexToolsHost.UI
                 usagePage.Controls.Add(usagePanel);
                 _tabs.TabPages.Add(usagePage);
             }
+            if (_bridge.UsesPaper)
+            {
+                _booksPage=new TabPage("电子书");
+                _books=new ReaderPanel(_paper);
+                _booksPage.Controls.Add(_books);
+                _tabs.TabPages.Add(_booksPage);
+            }
             foreach (TabPage page in _tabs.TabPages)
             {
-                if (_usePaperPalette) PaperUiStyle.StyleContent(page, page == _paperPage ? _paperPanel.SyncAction : null);
+                if (_usePaperPalette) PaperUiStyle.StyleContent(page, page == _paperPage ? _paperPanel.SyncAction : page==_booksPage?_books.OpenButton:null);
                 else if (!_bridge.UsesPaper)
                     page.BackColor = Color.FromArgb(246, 248, 251);
             }
@@ -272,6 +281,10 @@ namespace CodexToolsHost.UI
             UpdateNavigationSelection();
         }
 
+        internal void ShowBooks()
+        {
+            if(_booksPage!=null)_tabs.SelectedTab=_booksPage;
+        }
         internal void ShowPaperPage()
         {
             if (_paperPage != null) _tabs.SelectedTab = _paperPage;

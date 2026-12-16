@@ -29,7 +29,8 @@ $SourceDirectory = Join-Path $Root 'src'
 $TestDirectory = (Join-Path $SourceDirectory 'Tests') + '\'
 $Sources = @(Get-ChildItem -LiteralPath $SourceDirectory -Recurse -Filter *.cs -File |
     Where-Object {
-        $DevelopmentChecks -or -not $_.FullName.StartsWith($TestDirectory, [StringComparison]::OrdinalIgnoreCase)
+        ($DevelopmentChecks -or -not $_.FullName.StartsWith($TestDirectory, [StringComparison]::OrdinalIgnoreCase)) -and
+        $_.Name -notin @('AdventureMenu.cs','AdventureBook.cs','CardBook.cs','CardLibrary.cs','CardMenu.cs')
     } | ForEach-Object FullName)
 $BuildOptions = @()
 if ($DevelopmentChecks) {
@@ -41,6 +42,10 @@ $References = @(
     '/r:System.Drawing.dll',
     '/r:System.Windows.Forms.dll',
     '/r:System.Management.dll',
+    '/r:System.IO.Compression.dll',
+    '/r:System.IO.Compression.FileSystem.dll',
+    '/r:System.Xml.dll',
+    '/r:System.Xml.Linq.dll',
     '/r:System.Web.Extensions.dll'
 )
 
@@ -71,11 +76,6 @@ if ((Get-FileHash -LiteralPath $Zstd -Algorithm SHA256).Hash -ne '654AA27C8F70C8
 }
 $Resources += "/resource:$Zstd,CodexToolsHost.Usage.ZstdSharp.dll"
 $Resources += "/resource:$(Join-Path $Root 'lib\ZstdSharp-0.8.6\LICENSE'),CodexToolsHost.Notices.ZstdSharp.txt"
-$InkRuntime = Join-Path $Root 'lib\Ink-1.2.1\ink-engine-runtime.dll'
-if ((Get-FileHash -LiteralPath $InkRuntime).Hash -ne '8AB9E923E6563AC94E5A2A9289FD8FE4F97ACCCF1C20CD9AA05C4E20E250D51A') { throw 'Ink runtime 校验失败' }
-$Resources += "/resource:$InkRuntime,CodexToolsHost.Ink.Runtime"
-$Resources += "/resource:$(Join-Path $Root 'lib\Ink-1.2.1\license.txt'),CodexToolsHost.Notices.Ink.txt"
-$Resources += "/resource:$(Join-Path $Root 'stories\末班电台.ink.json'),CodexToolsHost.Ink.Radio"
 $Resources += "/resource:$WeChatQrPath,CodexToolsHost.Paper.WeChatQr"
 $NoticePath = Join-Path $Root 'THIRD-PARTY-NOTICES.md'
 if (Test-Path -LiteralPath $NoticePath -PathType Leaf) {

@@ -115,7 +115,7 @@ namespace CodexToolsHost.UI
                 hudOptions.DropDownItems.AddRange(new ToolStripItem[] {
                     _quotaHudStyleItem, _quotaHudSizeItem, _paperHudSizeItem, _quotaHudOpacityItem,
                     _quotaHudTopMostItem, _quotaHudChartItem });
-                var gameUsage = new ToolStripMenuItem("游戏时同步墨水屏浮窗显示用量") {
+                var gameUsage = new ToolStripMenuItem("阅读时浮窗显示用量") {
                     Checked = _config.PaperGameUsage, CheckOnClick = true };
                 gameUsage.CheckedChanged += delegate {
                     _config.PaperGameUsage = gameUsage.Checked;
@@ -123,8 +123,9 @@ namespace CodexToolsHost.UI
                 };
                 hudOptions.DropDownItems.Add(gameUsage);
                 var reader = new ToolStripMenuItem("启动 TF 读卡器");
-                var game = AdventureMenu();
-                menu.Opening += delegate { reader.Enabled=_paper.CanOpenReader && !_sendingStory && !_cardWorking; };
+                var books=new ToolStripMenuItem("电子书…");
+                books.Click+=delegate{OpenBooks();};
+                menu.Opening += delegate { reader.Enabled=_paper.CanOpenReader && !_paper.BookWriting; };
                 reader.Click += async delegate {
                     reader.Enabled=false;
                     try { await _paper.OpenReaderAsync(); }
@@ -132,7 +133,7 @@ namespace CodexToolsHost.UI
                 };
                 menu.Items.AddRange(new ToolStripItem[] {
                     _statusItem, new ToolStripSeparator(), settingsItem, refreshItem, _quotaHudItem,
-                    hudOptions, usageSource, game, reader, new ToolStripSeparator(), _updateItem, exitItem });
+                    hudOptions, usageSource, books, reader, new ToolStripSeparator(), _updateItem, exitItem });
                 if (!SystemInformation.HighContrast) PaperUiStyle.StyleMenu(menu);
             }
             else
@@ -201,6 +202,7 @@ namespace CodexToolsHost.UI
             _quotaHud.ChartExpansionChanged += delegate { UpdateHudMenuChecks(); SyncSettingsHud(); };
             _quotaHud.PaperStartupOrReceiptRequested += OpenPaperStartupOrReceiptEditor;
             _quotaHud.PaperNoteEditRequested += OpenPaperNoteEditor;
+            _quotaHud.OpenBooksRequested += OpenBooks;
             if (_config.QuotaHudVisible) _quotaHud.ShowPassive();
             if (_antigravity != null) _antigravity.Start();
             _usage.Start();
@@ -268,6 +270,8 @@ namespace CodexToolsHost.UI
             _icon.BalloonTipText = message;
             _icon.ShowBalloonTip(2500);
         }
+
+        private void OpenBooks(){OpenSettings();_settingsForm.ShowBooks();}
 
         private void OpenSettings()
         {
@@ -486,7 +490,6 @@ namespace CodexToolsHost.UI
                 _statusItem.Text = "固件升级进行中，请等待完成后退出";
                 return;
             }
-            StopReading();
             _exiting = true;
             _config.QuotaHudVisible = _quotaHud != null && _quotaHud.Visible;
             DisposeHudWindows();
@@ -512,8 +515,6 @@ namespace CodexToolsHost.UI
         {
             if (disposing)
             {
-                if (_cardTimer!=null)_cardTimer.Dispose();
-                if (_storyTimer!=null) { StopReading(); _storyTimer.Dispose(); }
                 if (!_exiting)
                 {
                     _exiting = true;

@@ -5,5 +5,5 @@ void shelf_close(void);
 void shelf_tick(void);
 void shelf_request(const uint8_t *p,unsigned n,bool busy);
 bool shelf_draw(unsigned key, uint8_t *pixels);
-bool shelf_post(void);
+bool shelf_take_open(void);
 #endif
