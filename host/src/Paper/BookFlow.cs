@@ -12,7 +12,7 @@ namespace CodexToolsHost.Paper
     internal sealed partial class ReaderBook
     {
         internal const int FlowMagic=0x324b4245;
-        internal int Position, Pixels=18;
+        internal int Position, Pixels=18, Weight=1;
         internal bool Flow {get{return BitConverter.ToInt32(Header,0)==FlowMagic;}}
         private readonly int[][] starts=new int[3][];
         private int[] Starts {get{return starts[(Pixels-18)/2];}}
@@ -222,7 +222,7 @@ namespace CodexToolsHost.Paper
         }
         internal byte[] Render(int page,int anchor)
         {
-            if(!Flow)return PaperRender.SizedBookPage(Text(page),page,Pages,18);
+            if(!Flow)return PaperRender.SizedBookPage(Text(page),page,Pages,18,Weight);
             string text=ReadText(page,anchor);
             using(var r=new BinaryReader(File.OpenRead(PathOnPc))){
                 r.BaseStream.Position=52;int n=r.ReadInt32();
@@ -231,7 +231,7 @@ namespace CodexToolsHost.Paper
                 r.BaseStream.Position=48+28+12*((Pixels-18)/2);
                 long font=48+512L*r.ReadUInt32();
                 r.BaseStream.Position=dict;var chars=Encoding.Unicode.GetString(r.ReadBytes(2*n)).ToCharArray();
-                return PaperRender.FlowPage(text,page,Pages,Pixels,c=>{
+                return PaperRender.FlowPage(text,page,Pages,Pixels,Weight,c=>{
                     int index=Array.BinarySearch(chars,c);
                     if(index<0)throw new InvalidDataException();
                     r.BaseStream.Position=font+index*64L;return r.ReadBytes(64);

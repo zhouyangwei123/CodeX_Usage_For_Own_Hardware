@@ -50,7 +50,26 @@ namespace CodexToolsHost.Paper
     }
     public static partial class PaperRender
     {
-        internal static byte[] FlowPage(string text,int page,int pages,int size,Func<char,byte[]> glyph)
+        // Bit x represents column x. Read only the original rows when adding ink,
+        // keeping one white pixel between parallel strokes and between cells.
+        private static void DrawBookGlyph(Canvas dst,int x,int y,uint[] rows,int width,int size,int weight)
+        {
+            uint inside=(1u<<(width-1))-1;
+            for(int r=0;r<size;r++){
+                uint ink=rows[r+2],above=rows[r+1],below=rows[r+3];
+                uint result=ink;
+                if(weight>0){
+                    uint thin=ink & (above|below) & ~(ink<<1);
+                    result|=(thin<<1) & ~(ink>>1) & inside;
+                }
+                if(weight==2 && r+1<size){
+                    uint thin=above & ((above<<1)|(above>>1)) & ~rows[r];
+                    result|=thin & ~below;
+                }
+                for(int col=0;col<width;col++)if((result & (1u<<col))!=0)dst.Dot(x+col,y+r);
+            }
+        }
+        internal static byte[] FlowPage(string text,int page,int pages,int size,int weight,Func<char,byte[]> glyph)
         {
             var dst=new Canvas();
             int pitch=ReaderBook.Pitch(size),left=ReaderBook.Left(size);
@@ -59,10 +78,12 @@ namespace CodexToolsHost.Paper
                 int x=left;
                 foreach(char c in line){
                     byte[] bytes=glyph(c);int w=ReaderBook.Cell(c)*size/16;
+                    var rows=new uint[size+3];
                     for(int r=0;r<size;r++)for(int col=0;col<w;col++){
                         int bit=r*w+col;
-                        if((bytes[bit/8]&(128>>(bit%8)))!=0)dst.Dot(x+col,y+r);
+                        if((bytes[bit/8]&(128>>(bit%8)))!=0)rows[r+2]|=1u<<col;
                     }
+                    DrawBookGlyph(dst,x,y,rows,w,size,weight);
                     x+=w;
                 }
                 y+=pitch;

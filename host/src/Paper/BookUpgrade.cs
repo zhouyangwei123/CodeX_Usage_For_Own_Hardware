@@ -133,6 +133,9 @@ namespace CodexToolsHost.Paper
                     uint size=BitConverter.ToUInt32(data,best+40);
                     if(BitConverter.ToUInt32(data,best+44)!=Crc(data,best,44) || (size!=20 && size!=22))size=18;
                     Put(next,40,size);Put(next,44,Crc(next,0,44));
+                    uint weight=BitConverter.ToUInt32(data,best+48);
+                    if(BitConverter.ToUInt32(data,best+52)!=Crc(data,best,52) || weight>2)weight=1;
+                    Put(next,48,weight);Put(next,52,Crc(next,0,52));
                     long target=1536-best;s.Position=target;s.Write(next,0,512);s.Flush(true);
                     s.Position=target;var verify=new byte[512];
                     if(s.Read(verify,0,512)!=512 || !next.SequenceEqual(verify))throw new IOException("书库标记回读失败。");

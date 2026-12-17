@@ -227,6 +227,22 @@ static void shelf_test(void)
     shelf_request(size_req,9,false);shelf_close();
     assert(shelf_draw(0,image) && image[125]==191 && shelf_text_size()==18);
     puts("PASS same-page size redraw, offline persistence, unchanged no-op, invalid size, busy and changed-card guards");
+    uint8_t style_req[10]={10,0,0,0,0,0,0,0,18,3};
+    put32(style_req+4,421);
+    shelf_request(style_req,10,false);assert(frame[4]==7 && shelf_weight()==1);
+    style_req[9]=2;
+    put32(style_req+4,422);
+    shelf_request(style_req,10,false);assert(frame[4]==9 && shelf_weight()==1);
+    put32(style_req+4,421);
+    old_full=fulls;
+    r02_pages_message(MSG_SHELF,style_req,10);r02_pages_poll(1040,idle);
+    assert(shelf_text_size()==18 && fulls==old_full+1 && shelf_weight()==2);
+    shelf_request(style_req,10,false);
+    assert(frame_length==8 && !frame[4] && frame[5]==18 && frame[6]==0 && frame[7]==2);
+    size_req[8]=20;shelf_request(size_req,9,false);
+    assert(frame_length==7 && !frame[4] && frame[5]==20);
+    shelf_close();assert(shelf_draw(0,image) && shelf_weight()==2 && shelf_text_size()==20);
+    puts("PASS card weight journal, weight-only redraw, size-only compatibility and stale write guards");
     mock_removed=true;shelf_tick();assert(!shelf_draw(0,image));mock_removed=false;
     puts("PASS UTF16 glyphs, first/last page, bookmark restart, torn save and card removal");
     shelf_close();free(mock_sd);mock_sd=NULL;
@@ -535,16 +551,31 @@ int main(int argc, char **argv)
     click(200);
     r02_pages_poll(300, idle);
     expect_status(3, 3, 29);
-    /* >5s chooses the game once; crossing 2s must not request a USB reset. */
+    /* Both entry and exit fire once at 3.5 s. Crossing 2 s is not MSC. */
     r02_pages_key(true,2000);r02_pages_key(true,2025);r02_pages_key(true,4000);
     assert(!r02_pages_take_long_press());
-    r02_pages_key(true,6999);r02_pages_message(MSG_INK_CTRL,NULL,0);assert(frame[1]==0);
-    r02_pages_key(true,7000);r02_pages_key(true,7625);
+    r02_pages_key(true,5499);r02_pages_message(MSG_INK_CTRL,NULL,0);assert(frame[1]==0);
+    r02_pages_key(true,5500);r02_pages_message(MSG_INK_CTRL,NULL,0);assert(frame[1]==1);
+    r02_pages_key(true,7625);
     r02_pages_key(false,7700);r02_pages_key(false,7725);
     assert(!r02_pages_take_long_press());
+    r02_pages_message(MSG_INK_CTRL,NULL,0);assert(frame[1]==1);
     r02_pages_poll(7800,idle);r02_pages_message(MSG_INK_CTRL,NULL,0);
     assert(type==MSG_INK_STATE && frame[1]==0);
     puts("PASS missing book returns to statistics without entering a game");
+    /* Release just before the threshold and just at it across tick wrap.
+     * No held sample is available between the down edge and the release. */
+    r02_pages_init();
+    uint32_t edge=UINT32_MAX-1234u;
+    for(unsigned pass=0;pass<3;pass++){
+        uint32_t end=edge+(pass?3500u:3499u);
+        r02_pages_key(true,edge);r02_pages_key(true,edge+25);
+        r02_pages_key(false,end);r02_pages_key(false,end+25);
+        r02_pages_message(MSG_INK_CTRL,NULL,0);
+        assert(frame[1]==(pass==1) && !r02_pages_take_long_press());
+        edge=end+120;
+    }
+    puts("PASS hold and release at 3499/3500 ms, one-shot entry, exit and wrap");
     r02_pages_init();r02_pages_set_online(true);r02_pages_poll(15000,idle);
     uint8_t ordinary[]={5,0,0,0};
     r02_pages_message(MSG_INK_CTRL,ordinary,4);r02_pages_poll(15001,idle);expect_status(4,4,28);

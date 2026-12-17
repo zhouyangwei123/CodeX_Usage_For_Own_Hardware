@@ -21,6 +21,8 @@ namespace CodexToolsHost.UI
             Dock=DockStyle.Fill,BorderStyle=BorderStyle.FixedSingle,BackColor=PaperUiStyle.Surface};
         private readonly ComboBox _textSize=new ComboBox{Name="readerTextSize",AccessibleName="正文字号",
             DropDownStyle=ComboBoxStyle.DropDownList,Width=116,Margin=new Padding(0,5,18,0)};
+        private readonly ComboBox _weight=new ComboBox{Name="readerWeight",AccessibleName="正文字重",
+            DropDownStyle=ComboBoxStyle.DropDownList,Width=88,Margin=new Padding(0,5,20,0)};
         private readonly ComboBox _chapters=new ComboBox{Name="readerChapters",DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
         private readonly NumericUpDown _chapterNo=new NumericUpDown{Name="readerChapterNumber",Minimum=1,Maximum=1,
             Width=82,TextAlign=HorizontalAlignment.Center,Anchor=AnchorStyles.Right|AnchorStyles.Top};
@@ -65,12 +67,18 @@ namespace CodexToolsHost.UI
             var root=Stack(56,0,44,31);
             var header=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
             var heading=LabelOf("电子书",true);heading.Font=PaperUiStyle.HeadingFont;
-            var sizeLabel=LabelOf("正文字号",false);
-            sizeLabel.Dock=DockStyle.None;sizeLabel.Size=new Size(74,36);sizeLabel.Margin=Padding.Empty;
+            var sizeLabel=LabelOf("字号",false);
+            var weightLabel=LabelOf("字重",false);
+            foreach(var label in new[]{sizeLabel,weightLabel}){
+                label.Dock=DockStyle.None;label.Size=new Size(43,36);label.Margin=Padding.Empty;
+            }
             _textSize.Items.AddRange(new object[]{"标准  18 px","较大  20 px","大号  22 px"});
             _textSize.SelectedIndex=0;
-            _textSize.SelectionChangeCommitted+=delegate{ChangeTextSize();};
-            var actions=Row(sizeLabel,_textSize,_add,_reload);actions.Dock=DockStyle.Right;actions.Width=418;actions.Padding=new Padding(0,5,0,0);
+            _weight.Items.AddRange(new object[]{"常规","中粗","加粗"});
+            _weight.SelectedIndex=1;
+            _textSize.SelectionChangeCommitted+=delegate{ChangeBookStyle();};
+            _weight.SelectionChangeCommitted+=delegate{ChangeBookStyle();};
+            var actions=Row(sizeLabel,_textSize,weightLabel,_weight,_add,_reload);actions.Dock=DockStyle.Right;actions.Width=538;actions.Padding=new Padding(0,5,0,0);
             header.Controls.Add(heading);header.Controls.Add(actions);root.Controls.Add(header,0,0);
             var body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,53));body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,47));
@@ -223,30 +231,32 @@ namespace CodexToolsHost.UI
             }
             _preview.Invalidate();Busy(_busy,null);
         }
-        private void ChangeTextSize()
+        private void ChangeBookStyle()
         {
             var list=_library;
             if(_busy || list==null || !list.CanResize || !list.HasCard)return;
             int size=18+2*_textSize.SelectedIndex;
-            if(size==list.TextSize)return;
+            int weight=_weight.SelectedIndex;
+            if(size==list.TextSize && weight==list.Weight)return;
             Run(async delegate {
-                Busy(true,"正在保存正文字号…");
+                Busy(true,"正在保存字体设置…");
                 int anchor=_previewPosition;
                 bool edited=_edited;
                 try{
-                    await Task.Run(()=>_sync.SetBookSize(list.Volume,size));
+                    await Task.Run(()=>_sync.SetBookStyle(list.Volume,size,weight));
                     if(IsDisposed)return;
-                    list.TextSize=size;
-                    foreach(var book in list.Books)book.ApplySize(size);
+                    list.TextSize=size;list.Weight=weight;
+                    foreach(var book in list.Books){book.ApplySize(size);book.Weight=weight;}
                     _shelf.Invalidate();_chapterStart=-1;
                     if(Current!=null){
                         if(!edited)anchor=Current.Position;
                         ShowPage(Current.PageAt(anchor),edited,anchor);
                     }
-                    _status.Text="正文已设为 "+size+" px，设置已保存到 TF 卡。";
+                    _status.Text="正文 "+size+" px · "+_weight.Text+"，已保存到 TF 卡。";
                 }catch{
                     if(!IsDisposed){
                         _textSize.SelectedIndex=(list.TextSize-18)/2;
+                        _weight.SelectedIndex=list.Weight;
                     }
                     throw;
                 }
@@ -258,6 +268,7 @@ namespace CodexToolsHost.UI
             if(status!=null)_status.Text=status;
             var b=Current;bool available=!value && _sync!=null && _sync.CanReadBooks;
             _textSize.Enabled=available && _library!=null && _library.HasCard && _library.CanResize && (b==null || b.Flow);
+            _weight.Enabled=available && _library!=null && _library.HasCard && _library.CanSetWeight;
             _add.Enabled=_reload.Enabled=!value && _sync!=null;
             _shelf.Enabled=!value;
             _chapterNo.Enabled=_chapters.Enabled=_number.Enabled=!value && b!=null;
@@ -292,6 +303,7 @@ namespace CodexToolsHost.UI
             if(IsDisposed)return;
             _library=result;_connected=_sync.CanReadBooks;
             _textSize.SelectedIndex=(result.TextSize-18)/2;
+            _weight.SelectedIndex=result.Weight;
             _changing=true;_shelf.BeginUpdate();
             try{
                 _shelf.Items.Clear();
@@ -302,7 +314,7 @@ namespace CodexToolsHost.UI
             _changing=false;SelectTitle();
             _summary.Text="书架  "+result.Books.Count+(result.HasCard?"    ·    TF 卡 "+result.CardCount+" 本":"");
             _status.Text=(_sync.Watch!=null&&_sync.Watch.Drive!=null?_sync.Watch.Message:null)??result.Message??
-                (result.HasCard && !result.CanResize?"升级至固件 0.21 后可设置正文字号。":"打开 TF 卡，复制小说后自动生成索引。");
+                (result.HasCard && !result.CanSetWeight?"升级至固件 0.22 后可设置正文字号和字重。":"打开 TF 卡，复制小说后自动生成索引。");
         }
         private void Reload(string key){Run(()=>LoadTitles(key));}
         internal void Import(string path){

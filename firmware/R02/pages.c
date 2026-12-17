@@ -8,7 +8,7 @@
 #include "static_qr_raster.h"
 
 enum { ACK_OK, ACK_FORMAT, ACK_ORDER, ACK_CRC, ACK_STORAGE };
-enum { ROW_BYTES = 25, KEY_DEBOUNCE_MS = 25, KEY_DOUBLE_MS = 400, KEY_LONG_MS = 2000, KEY_READING_MS = 5000, KEY_B_MS = 1000, BOOT_DISPLAY_MS = 3000 };
+enum { ROW_BYTES = 25, KEY_DEBOUNCE_MS = 25, KEY_DOUBLE_MS = 400, KEY_LONG_MS = 2000, KEY_READING_MS = 3500, KEY_B_MS = 1000, BOOT_DISPLAY_MS = 3000 };
 enum key_gesture { KEY_IDLE, KEY_FIRST_DOWN, KEY_WAIT_SECOND, KEY_SECOND_DOWN, KEY_LONG_HELD };
 _Static_assert(STARTUP_X_BYTE + STARTUP_ROW_BYTES <= ROW_BYTES, "startup width");
 _Static_assert(STARTUP_Y + STARTUP_ROWS <= R02_IMAGE_SIZE / ROW_BYTES, "startup height");
@@ -395,11 +395,12 @@ void r02_pages_message(uint8_t type, const uint8_t *bytes, uint8_t length)
     uint16_t id = 0;
     switch (type) {
         case MSG_SHELF: {
-            unsigned prior_size=shelf_text_size();
+            unsigned prior_size=shelf_text_size(), prior_weight=shelf_weight();
             shelf_request(bytes,length,reader_mode || drawing || redraw ||
                 (length && bytes[0]!=0 && bytes[0]!=9 && normal_drawing) ||
                 (reading && length && bytes[0]!=6 && bytes[0]!=8 && bytes[0]!=10));
-            if(reading && length && bytes[0]==10 && prior_size!=shelf_text_size()){
+            if(reading && length && bytes[0]==10 &&
+               (prior_size!=shelf_text_size() || prior_weight!=shelf_weight())){
                 /* Redraw the same page with clean pixels, without a key press. */
                 library_key=0;have_base=false;redraw=true;++revision;ink_status();
             }

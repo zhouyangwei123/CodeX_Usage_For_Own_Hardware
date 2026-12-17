@@ -215,7 +215,7 @@ namespace CodexToolsHost.Paper
         {
             return SizedBookPage(text,page,count,16);
         }
-        internal static byte[] SizedBookPage(string text,int page,int count,int size)
+        internal static byte[] SizedBookPage(string text,int page,int count,int size,int weight=0)
         {
             if(size!=16 && size!=18)throw new ArgumentOutOfRangeException("size");
             var dst=new Canvas();
@@ -227,10 +227,12 @@ namespace CodexToolsHost.Paper
                     foreach(char c in line){
                         byte[] glyph=ReaderGlyph(c);
                         int width=ReaderWidth(c)*size/16;
+                        var rows=new uint[size+3];
                         for(int y=0;y<size;y++)for(int col=0;col<width;col++){
                             int sy=(2*y+1)*8/size, sx=(2*col+1)*8/size;
-                            if((glyph[2*sy+sx/8] & (128>>(sx%8)))!=0)dst.Dot(pen+col,top+y);
+                            if((glyph[2*sy+sx/8] & (128>>(sx%8)))!=0)rows[y+2]|=1u<<col;
                         }
+                        DrawBookGlyph(dst,pen,top,rows,width,size,weight);
                         pen+=width;
                     }
                 }

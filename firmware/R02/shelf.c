@@ -23,7 +23,8 @@ static Book book,target;
 static Save progress;
 static uint32_t written, filled, rolling, volume_id, generation;
 static uint8_t active[32],scratch[5120],block[BLOCK];
-static unsigned text_size = 18;
+static unsigned text_size = 18, weight = 1;
+unsigned shelf_weight(void) { return weight; }
 unsigned shelf_text_size(void) { return text_size; }
 extern void book_disk_off(void);
 static uint32_t u32(const uint8_t *p){uint32_t x;memcpy(&x,p,4);return x;}
@@ -86,7 +87,7 @@ static unsigned mount(void)
     bool ok=f_size(&marker)==1536 && fetch(&marker,0,scratch,1536) && !memcmp(scratch,"R02LIB16",8);
     f_close(&marker);
     if(!ok){shelf_close();return NOT_READY;}
-    volume_id=u32(scratch+8);generation=0;text_size=18;memset(active,0,32);
+    volume_id=u32(scratch+8);generation=0;text_size=18;weight=1;memset(active,0,32);
     for(unsigned i=1;i<=2;i++){
         const uint8_t *p=scratch+i*512;
         if(u32(p)>generation && u32(p+36)==r02_crc32(p,36)){
@@ -94,20 +95,23 @@ static unsigned mount(void)
             /* Keep the first 40 bytes compatible with the old marker. */
             unsigned size=u32(p+40);
             text_size=(size==20 || size==22) && u32(p+44)==r02_crc32(p,44) ? size : 18;
+            /* Older journals end at byte 48. Preserve their size and default to medium. */
+            weight=u32(p+48)<=2 && u32(p+52)==r02_crc32(p,52) ? u32(p+48) : 1;
         }
     }
     return OK;
 }
-static bool remember(const uint8_t *key,unsigned size)
+static bool remember(const uint8_t *key,unsigned size,unsigned style)
 {
-    if(!memcmp(active,key,32) && size==text_size)return true;
+    if(!memcmp(active,key,32) && size==text_size && style==weight)return true;
     if(generation==UINT32_MAX)return false;
     if(f_open(&marker,MARKER,FA_READ|FA_WRITE)!=FR_OK)return false;
     memset(block,0,512);put(block,generation+1);memcpy(block+4,key,32);put(block+36,r02_crc32(block,36));
     put(block+40,size);put(block+44,r02_crc32(block,44));
+    put(block+48,style);put(block+52,r02_crc32(block,52));
     bool ok=f_size(&marker)==1536 && store(&marker,512*(1+((generation+1)&1)),512);
     f_close(&marker);
-    if(ok){if(active!=key)memcpy(active,key,32);generation++;text_size=size;}
+    if(ok){if(active!=key)memcpy(active,key,32);generation++;text_size=size;weight=style;}
     return ok;
 }
 static unsigned inspect(FIL *file, Book *b,Save *v)
@@ -205,7 +209,7 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         if(op==9 && n==5)err=next_book(p[4]!=0,&b,&v);
         else if(op==0 && n==36)err=lookup(p+4,&b,&v);
         else {err=INVALID;goto done;}
-        out[5]=(busy?1u:0u) | ((text_size-16u)*2u);
+        out[5]=(busy?1u:0u) | ((text_size-16u)*2u) | (weight<<4);
         if(!err){
             memcpy(out+6,&b,48);memcpy(out+54,&v,8);
             if(!memcmp(active,b.key,32))out[5]|=2;
@@ -223,13 +227,14 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         f_close(&other);
     }else if(op==5){abort_put();}
     else if(busy)err=BUSY;
-    else if(op==10 && n==9 && !uploading){
+    else if(op==10 && (n==9 || n==10) && !uploading){
+        unsigned style=n==10?p[9]:weight;
         if(u32(p+4)!=volume_id)err=STALE;
-        else if(p[8]!=18 && p[8]!=20 && p[8]!=22)err=INVALID;
+        else if(style>2 || (p[8]!=18 && p[8]!=20 && p[8]!=22))err=INVALID;
         else {
-            unsigned before=text_size;
-            if(!remember(active,p[8]))err=IO;
-            else {out[5]=(uint8_t)text_size;out[6]=before!=text_size;len=7;}
+            bool changed=p[8]!=text_size || style!=weight;
+            if(!remember(active,p[8],style))err=IO;
+            else {out[5]=(uint8_t)text_size;out[6]=changed;out[7]=(uint8_t)weight;len=n==10?8:7;}
         }
     }
     else if(op==1 && n==52)err=begin_book(p+4);
@@ -255,7 +260,7 @@ void shelf_request(const uint8_t *p,unsigned n,bool busy)
         }else{
             unsigned page=u32(p+48);
             if(!open_book(b.key) || !validate_text(&book,page,NULL))err=INVALID;
-            else if(!record(page)||!remember(b.key,text_size))err=IO;
+            else if(!record(page)||!remember(b.key,text_size,weight))err=IO;
             else requested=true;
         }
     }else err=INVALID;
@@ -271,6 +276,25 @@ static void dot(uint8_t *dst,unsigned x,unsigned y)
 {
     if(x<200 && y<200)dst[25*y+x/8]&=~(128u>>(x%8));
 }
+/* Column x is bit x. Only grow thin strokes into a gap of at least two
+ * pixels. Read the unchanged mask on every row, just like the desktop preview. */
+static void draw_glyph(uint8_t *dest,unsigned x,unsigned y,const uint32_t *rows,unsigned w,unsigned h)
+{
+    uint32_t inside=(1u<<(w-1))-1;
+    for(unsigned r=0;r<h;r++){
+        uint32_t ink=rows[r+2],above=rows[r+1],below=rows[r+3],result=ink;
+        if(weight){
+            uint32_t thin=ink & (above|below) & ~(ink<<1);
+            result|=(thin<<1) & ~(ink>>1) & inside;
+        }
+        if(weight==2 && r+1<h){
+            uint32_t thin=above & ((above<<1)|(above>>1)) & ~rows[r];
+            result|=thin & ~below;
+        }
+        for(unsigned col=0;col<w;col++)if(result&(1u<<col))dot(dest,x+col,y+r);
+    }
+}
+
 static void footer(uint8_t *dst,unsigned page,unsigned pages)
 {
     const uint8_t digits[11][5]={
@@ -357,13 +381,15 @@ static bool validate_text(const Book *b,unsigned page,uint8_t *dest)
             if(!load(data+font+cache,1))return false;
         }
         const uint8_t *g=scratch+(lo%16)*32;
+        uint32_t mask[18+3]={0};
         for(unsigned r=0;r<18;r++){
             unsigned sy=(2*r+1)*8/18;
             for(unsigned col=0;col<width;col++){
                 unsigned sx=(2*col+1)*8/18;
-                if(g[2*sy+sx/8]&(128u>>(sx%8)))dot(dest,x+col,y+r);
+                if(g[2*sy+sx/8]&(128u>>(sx%8)))mask[r+2]|=1u<<col;
             }
         }
+        draw_glyph(dest,x,y,mask,width,18);
         x+=width;
     }
     footer(dest,page-1,b->nodes-2);
@@ -430,9 +456,11 @@ static bool draw_flow(unsigned key,uint8_t *dest)
                 if(!load(3+font+cache,1))return false;
             }
             const uint8_t *g=scratch+64*(a%8);
+            uint32_t mask[22+3]={0};
             unsigned bit=0;
             for(unsigned r=0;r<text_size;r++)for(unsigned col=0;col<w;col++,bit++)
-                if(g[bit/8]&(128u>>(bit%8)))dot(dest,x+col,y+r);
+                if(g[bit/8]&(128u>>(bit%8)))mask[r+2]|=1u<<col;
+            draw_glyph(dest,x,y,mask,w,text_size);
             x+=w;
         }
         y+=pitch;

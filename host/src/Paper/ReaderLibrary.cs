@@ -11,9 +11,9 @@ namespace CodexToolsHost.Paper
     internal sealed class ReaderList
     {
         internal List<ReaderBook> Books=new List<ReaderBook>();
-        internal int CardCount, TextSize=18;
+        internal int CardCount, TextSize=18, Weight=1;
         internal uint Volume;
-        internal bool CanResize;
+        internal bool CanResize, CanSetWeight;
         internal string Message;
         internal bool HasCard,Reading;
         internal ReaderBook Recent {get{return Books.Where(b=>b.Slot>=0).OrderByDescending(b=>b.IsCurrent).ThenByDescending(b=>b.Sequence).FirstOrDefault();}}
@@ -72,6 +72,8 @@ namespace CodexToolsHost.Paper
                         if(result.CardCount>0 && result.Volume!=volume)throw new IOException("TF 卡已更换，请刷新书架。");
                         result.Volume=volume;
                         result.CanResize=board.SupportsBookFlow;
+                        result.CanSetWeight=board.SupportsBookWeight;
+                        result.Weight=result.CanSetWeight?Math.Min(2,(state[5]>>4)&3):0;
                         result.TextSize=result.CanResize?ReaderBook.SizeFrom(state):18;
                         result.Reading=(state[5]&1)!=0;
                         if(state[4]==6)break;
@@ -84,7 +86,7 @@ namespace CodexToolsHost.Paper
                         }
                         b.SetState(result.CardCount++,state);
                     }
-                    foreach(var item in result.Books)item.ApplySize(result.TextSize);
+                    foreach(var item in result.Books){item.ApplySize(result.TextSize);item.Weight=result.Weight;}
                     result.HasCard=true;
                     RequestInkStatus();
                 }catch(IOException e){result.Message=e.Message;}
@@ -92,8 +94,9 @@ namespace CodexToolsHost.Paper
                 return result;
             }
         }
-        internal void SetBookSize(uint volume,int pixels)
+        internal void SetBookStyle(uint volume,int pixels,int weight)
         {
+            if(weight<0 || weight>2)throw new ArgumentOutOfRangeException("weight");
             if(pixels!=18 && pixels!=20 && pixels!=22)throw new ArgumentOutOfRangeException("pixels");
             lock(_bookGate){
                 var board=_bridge.PaperIdentity;
@@ -101,12 +104,16 @@ namespace CodexToolsHost.Paper
                 if(!board.SupportsBookFlow)throw new IOException("请将设备固件更新至 0.21 或更高版本。");
                 WaitDisplay(board,null);
                 var before=CurrentInk;
-                byte[] data=new byte[5];
+                // 0.21 accepts just size. The optional sixth byte atomically sets weight.
+                if(!board.SupportsBookWeight && weight!=0)throw new IOException("调整字重需要固件 0.22 或更高版本。");
+                byte[] data=new byte[board.SupportsBookWeight?6:5];
                 Array.Copy(BitConverter.GetBytes(volume),data,4);
                 data[4]=(byte)pixels;
+                if(board.SupportsBookWeight)data[5]=(byte)weight;
                 VerifyReader(board);
                 var reply=_bridge.Paper.CardCommand(10,0,data);
-                if(reply.Length!=7 || reply[5]!=pixels)throw new IOException("字号未确认，请刷新书架。");
+                if(reply.Length!=data.Length+2 || reply[5]!=pixels || (board.SupportsBookWeight && reply[7]!=weight))
+                    throw new IOException("字体设置未确认，请刷新书架。");
                 if(reply[6]!=0 && before!=null && before.Playing)
                     WaitDisplay(board,true,before.Revision);
             }

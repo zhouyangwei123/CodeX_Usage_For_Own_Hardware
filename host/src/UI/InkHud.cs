@@ -45,7 +45,9 @@ namespace CodexToolsHost.UI
         private Rectangle InkBounds(int button)
         {
             int h=Math.Min(32,Math.Max(10,(PortalArea.Height-8)/3));
-            return new Rectangle(ContentSize.Width+2,(PortalArea.Height-3*h-8)/2+button*(h+4),25,h);
+            // IDs remain A=0, B=1, book=2 for both drawing and input.
+            int row=2-button;
+            return new Rectangle(ContentSize.Width+2,(PortalArea.Height-3*h-8)/2+row*(h+4),25,h);
         }
         private int InkButton(Point p)
         {

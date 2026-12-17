@@ -497,6 +497,9 @@ internal static class PaperUiTest
             }
             if (names[index] == "reader")
             {
+                var weight = page.Controls.Find("readerWeight", true).OfType<ComboBox>().Single();
+                if (!weight.Items.Cast<string>().SequenceEqual(new[]{"常规","中粗","加粗"}) ||
+                    weight.SelectedIndex != 1) throw new Exception("Reader stroke weight options");
                 var textSize = page.Controls.Find("readerTextSize", true).OfType<ComboBox>().Single();
                 if (textSize.Items.Count != 3 || textSize.SelectedIndex != 0 ||
                     !textSize.Items[0].ToString().Contains("18") || !textSize.Items[1].ToString().Contains("20") || !textSize.Items[2].ToString().Contains("22"))
@@ -798,13 +801,21 @@ internal static class PaperUiTest
     {
         Type t=typeof(QuotaHudForm);
         if(!hud.AllowDrop) throw new Exception("FileDrop not registered");
+        Rectangle[] rail=new Rectangle[3];
         for(int n=0;n<3;n++)
         {
             Rectangle r=(Rectangle)t.GetMethod("InkBounds",Instance).Invoke(hud,new object[]{n});
+            rail[n]=r;
+            if((int)t.GetMethod("InkButton",Instance).Invoke(hud,new object[]{new Point(r.Left+r.Width/2,r.Top+r.Height/2)})!=n)
+                throw new Exception("rail button dispatch");
             Point p=hud.PointToScreen(new Point(r.Left+4,r.Top+7));
             if(SendMessage(hud.Handle,0x84,IntPtr.Zero,(IntPtr)((p.X&65535)|((p.Y&65535)<<16))).ToInt32()!=1)
                 throw new Exception("A/B hit test intercepted as window dragging");
         }
+        if(rail[2].Bottom>=rail[1].Top || rail[1].Bottom>=rail[0].Top)
+            throw new Exception("book, B, A must be ordered top to bottom");
+        using(var snapshot=(Bitmap)t.GetMethod("RenderFrame",Instance).Invoke(hud,null))
+            snapshot.Save(Path.Combine(output,"reader-buttons.png"),ImageFormat.Png);
         var fake=new DataObject();
         string path=Path.Combine(output,"模拟文件.txt");
         File.WriteAllText(path,"virtual test");
@@ -843,7 +854,7 @@ internal static class PaperUiTest
         t.GetMethod("OnMouseDown",Instance).Invoke(hud,new object[]{me});
         t.GetMethod("OnMouseUp",Instance).Invoke(hud,new object[]{me});
         if(requests!=1)throw new Exception("reader button");
-        Console.WriteLine("PASS third book icon opens the reader tab exactly once");
+        Console.WriteLine("PASS top book icon opens the reader tab exactly once");
         Console.WriteLine("PASS A/B hit-test, FileDrop overlay, copy-only feedback and virtual feed preserves file");
     }
 

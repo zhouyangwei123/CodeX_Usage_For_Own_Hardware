@@ -56,6 +56,15 @@ internal sealed class CardTests:IDeviceLink
         Call(book,"ApplySize",(int)size);
         Check(old.Skip(6).SequenceEqual(now.Skip(6)) && (old[5]&2)==(now[5]&2),"size changed book or bookmark");
     }
+    static void SetWeight(PaperClient client,object book,byte size,byte weight){
+        var key=((byte[])Field(book,"Header")).Skip(4).Take(32).ToArray();
+        var before=Cmd(client,0,0,key);
+        var ack=Cmd(client,10,0,before.Skip(62).Concat(new byte[]{size,weight}).ToArray());
+        var after=Cmd(client,0,0,key);
+        Check(ack.Length==8 && ack[5]==size && ack[7]==weight && ((after[5]>>4)&3)==weight,"weight not saved");
+        Check(before.Skip(6).SequenceEqual(after.Skip(6)) && (before[5]&2)==(after[5]&2),"weight moved bookmark");
+        book.GetType().GetField("Weight",flags).SetValue(book,(int)weight);
+    }
     static byte[] Cmd(PaperClient client,int op,int slot,byte[] payload=null){
         return (byte[])Call(client,"CardCommand",op,slot,payload,0);
     }
@@ -166,7 +175,12 @@ internal sealed class CardTests:IDeviceLink
                     int page=(int)Field(chapter,"Page");
                     Select(client,i,b,page);
                     card_start();
-                    Check(Press(5100).SequenceEqual(Render(b,page)),"reopen after cold boot");
+                    var boot=Frame();
+                    Check(Press(3499).SequenceEqual(boot),"3499ms must not open a book");
+                    Check(Press(3500).SequenceEqual(Render(b,page)),"3500ms reopen after cold boot");
+                    Check(Press(3499).SequenceEqual(Render(b,page)),"3499ms must not exit");
+                    Check(Press(3500).SequenceEqual(boot),"3500ms exit");
+                    Check(Press(3500).SequenceEqual(Render(b,page)),"3500ms reopen");
                     Check(Press(1700).SequenceEqual(Render(b,page-1)),"B previous after reboot");
                     int anchor=Start(b,page-1);
                     var original=(string)Call(b,"Text",page-1);
@@ -178,12 +192,28 @@ internal sealed class CardTests:IDeviceLink
                         var shown=(string)Call(b,"ReadText",actual,anchor);
                         Check(shown[0]==original[0] && shown.Split('\n').Length<=17-px/2,"bad anchor or row count");
                         if(px>18)Check((int)Field(b,"Pages")>=count,"incorrect page count");
+                        byte[] plain=null,medium=null;
+                        foreach(byte weight in new byte[]{0,1,2,1}){
+                            SetWeight(client,b,px,weight);card_start();
+                            var pixels=Press(3500);
+                            Check(pixels.SequenceEqual(At(b,anchor)),"weight preview differs from device");
+                            if(weight==0)plain=pixels;
+                            if(weight==1)medium=pixels;
+                            if(weight==2 && i==0 && px==20){
+                                Check(!plain.SequenceEqual(medium) && !medium.SequenceEqual(pixels),"weights indistinguishable");
+                                for(int k=0;k<5000;k++){
+                                    Check((plain[k]&medium[k])==medium[k] && (medium[k]&pixels[k])==pixels[k],"lost a stroke");
+                                    if(k>=185*25)Check(plain[k]==pixels[k],"footer weight changed");
+                                }
+                            }
+                        }
                     }
                     Check(Press(80).SequenceEqual(Render(b,page)),"chapter next after reflow");
                     Check(Press(1200).SequenceEqual(Render(b,page-1)),"previous after reflow");
                     Console.WriteLine("PASS "+Path.GetExtension(path)+" import, matching firmware glyphs, bookmark, chapter, A/B boundaries");
                     i++;
                 }
+                Console.WriteLine("PASS three stroke weights at each size, identical device pixels, stable bookmark and 3.5 second toggle");
                 Check(Render(books[0],0).SequenceEqual(Render(books[1],0)),"UTF8 and GB18030 decode differently");
                 foreach(string variant in new[]{"raw","huff"}){
                     string path=Path.Combine(args[0],variant+".mobi");
