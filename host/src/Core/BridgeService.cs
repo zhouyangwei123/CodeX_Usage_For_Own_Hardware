@@ -6,7 +6,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using CodexToolsHost.Actions;
-using CodexToolsHost.Mijia;
 using CodexToolsHost.Model;
 using CodexToolsHost.Monitor;
 using CodexToolsHost.Paper;
@@ -27,7 +26,6 @@ namespace CodexToolsHost.Core
         private readonly IOpenCodeGoQuotaSource _openCodeGo;
         private readonly PcMonitorService _pcMonitor;
         private readonly IChatGptRestartService _chatGptRestart;
-        private readonly MijiaService _mijia;
         private readonly Func<bool> _readAntigravityActivity;
         private volatile bool _antigravityRunning;
         private Timer _pushTimer;
@@ -128,7 +126,6 @@ namespace CodexToolsHost.Core
                 config.OpenCodeGoApiKey, config.OpenCodeGoRefreshSeconds);
             _pcMonitor = pcMonitor;
             _chatGptRestart = chatGptRestart ?? new ChatGptRestartService();
-            _mijia = new MijiaService(config.Mijia);
             _oledPage = config.DefaultOledPage;
             _appliedSerialPort = SerialPortSelection.Normalize(config.SerialPort);
             _config.SerialPort = _appliedSerialPort;
@@ -231,7 +228,6 @@ namespace CodexToolsHost.Core
         public IDeepSeekSource DeepSeek { get { return _deepseek; } }
         public IOpenCodeGoQuotaSource OpenCodeGo { get { return _openCodeGo; } }
         public PcMetricsSnapshot PcMetrics { get { return _pcMonitor.Current; } }
-        public MijiaService Mijia { get { return _mijia; } }
         public void SetUsageScope(string scope)
         {
             _config.UsageDisplayScope = AppConfig.NormalizeUsageScope(scope);
@@ -296,7 +292,6 @@ namespace CodexToolsHost.Core
                 catch (Exception) { }
             }
             StartSelectedQuotaSource();
-            _mijia.Start();
 
             _pushTimer = new Timer(delegate { SafePushTick(); }, null, 1000, 1000);
         }
@@ -592,18 +587,6 @@ namespace CodexToolsHost.Core
             _chatGptRestart.RestartAsync(state, Toast);
         }
 
-        public void RunMijiaShortcut(int index)
-        {
-            Task execution = Task.Run(async delegate
-            {
-                MijiaShortcutExecutionResult result = await _mijia
-                    .ExecuteShortcutWithResultAsync(index);
-                if (!result.Succeeded && !string.IsNullOrEmpty(result.Message))
-                    Toast(result.Message);
-            });
-            ObserveBackground(execution, "米家场景执行失败");
-        }
-
         public void Toast(string message)
         {
             var balloon = Balloon;
@@ -695,7 +678,6 @@ namespace CodexToolsHost.Core
             _openCodeGo.UpdateCredentials(_config.OpenCodeGoApiKey,
                 _config.OpenCodeGoRefreshSeconds);
             if (_started) StartSelectedQuotaSource();
-            _mijia.ApplySettings();
         }
 
         private bool IsOpenCodeGoSelected()
@@ -822,7 +804,6 @@ namespace CodexToolsHost.Core
             if (_status != null) _status.Dispose();
             _deepseek.Dispose();
             _openCodeGo.Dispose();
-            _mijia.Dispose();
             _pcMonitor.Dispose();
             if (Paper != null) Paper.Dispose();
             _link.Dispose();

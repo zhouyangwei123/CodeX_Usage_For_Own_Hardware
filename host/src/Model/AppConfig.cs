@@ -1,12 +1,10 @@
 ﻿using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
 using CodexToolsHost.Protocol;
-using CodexToolsHost.Mijia;
 using CodexToolsHost.Paper;
 
 namespace CodexToolsHost.Model
@@ -107,7 +105,6 @@ namespace CodexToolsHost.Model
             UpdateChecksEnabled = true;
             QuotaHudX = null;
             QuotaHudY = null;
-            Mijia = new MijiaSettings();
         }
 
         public static AppConfig CreateDefault()
@@ -183,7 +180,6 @@ namespace CodexToolsHost.Model
         public bool UpdateChecksEnabled { get; set; }
         public int? QuotaHudX { get; set; }
         public int? QuotaHudY { get; set; }
-        public MijiaSettings Mijia { get; set; }
 
         internal string GetPaperSlot(byte slot)
         {
@@ -307,9 +303,6 @@ namespace CodexToolsHost.Model
             if (double.IsNaN(QuotaHudOpacity) || double.IsInfinity(QuotaHudOpacity)
                 || QuotaHudOpacity < 0.35d || QuotaHudOpacity > 1.0d)
                 QuotaHudOpacity = 0.90d;
-            if (Mijia == null) Mijia = new MijiaSettings();
-            Mijia.RefreshMinutes = MijiaSettings.NormalizeRefreshMinutes(Mijia.RefreshMinutes);
-            Mijia.Shortcuts = MijiaSettings.NormalizeShortcuts(Mijia.Shortcuts);
             string directory = Path.GetDirectoryName(ConfigPath);
             Directory.CreateDirectory(directory);
 
@@ -356,24 +349,6 @@ namespace CodexToolsHost.Model
             values["updateChecksEnabled"] = UpdateChecksEnabled;
             values["quotaHudX"] = QuotaHudX;
             values["quotaHudY"] = QuotaHudY;
-
-            var mijia = new Dictionary<string, object>();
-            mijia["executablePath"] = Mijia.ExecutablePath ?? "";
-            mijia["authPath"] = Mijia.AuthPath ?? "";
-            mijia["autoRefresh"] = Mijia.AutoRefresh;
-            mijia["refreshMinutes"] = Mijia.RefreshMinutes;
-            var shortcuts = new List<Dictionary<string, object>>();
-            foreach (MijiaShortcutConfig shortcut in Mijia.Shortcuts)
-            {
-                if (shortcut == null) continue;
-                var item = new Dictionary<string, object>();
-                item["name"] = shortcut.Name ?? "";
-                item["sceneId"] = shortcut.SceneId ?? "";
-                item["sceneName"] = shortcut.SceneName ?? "";
-                shortcuts.Add(item);
-            }
-            mijia["shortcuts"] = shortcuts;
-            values["mijia"] = mijia;
 
             var rgb = new Dictionary<string, object>();
             rgb["mode"] = Rgb.Mode;
@@ -475,7 +450,7 @@ namespace CodexToolsHost.Model
                 else DefaultOledPage = page.Value == 4 ? 4 : Math.Min(2, page.Value);
             }
             ConfigVersion = _paperProfile ? PaperConfigVersion : StandardConfigVersion;
-            NeedsSave = loadedVersion != ConfigVersion;
+            NeedsSave = loadedVersion != ConfigVersion || values.ContainsKey("mijia");
             int? oa = ReadInt(values, "oledAddress");
             if (oa.HasValue && (oa.Value == 0 || oa.Value == 0x3C || oa.Value == 0x3D)) OledAddress = oa.Value;
             int? od = ReadInt(values, "oledDriver");
@@ -578,7 +553,7 @@ namespace CodexToolsHost.Model
                         NeedsSave = true;
                         RemovedSwitchBindingMigrated = true;
                     }
-                    Bindings[key] = new ActionSpec(action, param);
+                    Bindings[key] = ReadBinding(action, param);
                 }
             }
 
@@ -594,38 +569,20 @@ namespace CodexToolsHost.Model
                     NeedsSave = true;
                     RemovedSwitchBindingMigrated = true;
                 }
-                EncoderRotate = new ActionSpec(action, param);
+                EncoderRotate = ReadBinding(action, param);
             }
+        }
 
-            var mijia = values.ContainsKey("mijia")
-                ? values["mijia"] as IDictionary<string, object> : null;
-            if (mijia != null)
+        // Discard retired scene bindings on upgrade. Never assign another action to these keys.
+        private ActionSpec ReadBinding(string action, string param)
+        {
+            if (action.Length == 6 && action.StartsWith("mijia", StringComparison.OrdinalIgnoreCase)
+                && action[5] >= '1' && action[5] <= '8')
             {
-                Mijia.ExecutablePath = ReadString(mijia, "executablePath") ?? "";
-                Mijia.AuthPath = ReadString(mijia, "authPath") ?? "";
-                bool? autoRefresh = ReadBool(mijia, "autoRefresh");
-                if (autoRefresh.HasValue) Mijia.AutoRefresh = autoRefresh.Value;
-                int? refreshMinutes = ReadInt(mijia, "refreshMinutes");
-                Mijia.RefreshMinutes = MijiaSettings.NormalizeRefreshMinutes(
-                    refreshMinutes.HasValue ? refreshMinutes.Value : Mijia.RefreshMinutes);
-                var shortcutValues = mijia.ContainsKey("shortcuts")
-                    ? mijia["shortcuts"] as IEnumerable : null;
-                if (shortcutValues != null)
-                {
-                    var shortcuts = new List<MijiaShortcutConfig>();
-                    foreach (object shortcutValue in shortcutValues)
-                    {
-                        var shortcut = shortcutValue as IDictionary<string, object>;
-                        if (shortcut == null) continue;
-                        shortcuts.Add(new MijiaShortcutConfig(
-                            ReadString(shortcut, "name") ?? "",
-                            ReadString(shortcut, "sceneId") ?? "",
-                            ReadString(shortcut, "sceneName") ?? ""));
-                    }
-                    Mijia.Shortcuts = shortcuts.ToArray();
-                }
+                NeedsSave = true;
+                return new ActionSpec("none", "");
             }
-            Mijia.Shortcuts = MijiaSettings.NormalizeShortcuts(Mijia.Shortcuts);
+            return new ActionSpec(action, param);
         }
 
         private static bool CanWriteDirectory(string directory)

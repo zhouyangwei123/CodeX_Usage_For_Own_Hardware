@@ -68,7 +68,7 @@ internal static class HudActivationTests
         foreach(bool activity in new[]{false,true})
         {
             string fixture=Path.Combine(root,activity?"activity":"legacy");Directory.CreateDirectory(fixture);
-            var config=AppConfig.Load(fixture,fixture);config.QuotaHudTopMost=true;config.QuotaHudVisible=true;config.Mijia.AutoRefresh=false;
+            var config=AppConfig.Load(fixture,fixture);config.QuotaHudTopMost=true;config.QuotaHudVisible=true;
             config.QuotaHudStyle="glass"; // These two fixtures assert the classic pre-pixel dimensions.
             config.QuotaHudScalePercent=100;config.QuotaHudX=100;config.QuotaHudY=180;config.Save();
             using(var bridge=Bridge(config))
@@ -140,7 +140,7 @@ internal static class HudActivationTests
             }
         }
         string trayFixture=Path.Combine(root,"tray");Directory.CreateDirectory(trayFixture);
-        var trayConfig=AppConfig.Load(trayFixture,trayFixture);trayConfig.QuotaHudVisible=false;trayConfig.QuotaHudTopMost=false;trayConfig.Mijia.AutoRefresh=false;trayConfig.UpdateChecksEnabled=false;
+        var trayConfig=AppConfig.Load(trayFixture,trayFixture);trayConfig.QuotaHudVisible=false;trayConfig.QuotaHudTopMost=false;trayConfig.UpdateChecksEnabled=false;
         using(var bridge=Bridge(trayConfig))
         using(var tray=new TrayApp(trayConfig,bridge))
         {
@@ -163,7 +163,7 @@ internal static class HudActivationTests
     {
         var config = AppConfig.LoadR02(Path.Combine(root, "paper-tray"));
         config.QuotaHudVisible = false;
-        config.Mijia.AutoRefresh = false;
+
         config.UpdateChecksEnabled = false;
         using (var bridge = Bridge(config))
         {

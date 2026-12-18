@@ -11,7 +11,6 @@ using CodexToolsHost.Actions;
 using CodexToolsHost.Core;
 using CodexToolsHost.Model;
 using CodexToolsHost.Monitor;
-using CodexToolsHost.Mijia;
 using CodexToolsHost.Protocol;
 using CodexToolsHost.Quota;
 using CodexToolsHost.Tests;
@@ -318,13 +317,6 @@ namespace CodexToolsHost
                     && (bool)quotaHudChecks["trayQuotaHudContractOk"];
                 result["quotaHudContractOk"] = quotaHudContractOk;
                 if (!quotaHudContractOk) exitCode = 15;
-
-                Dictionary<string, object> mijiaChecks = MijiaSelfChecks.Run();
-                foreach (KeyValuePair<string, object> check in mijiaChecks)
-                {
-                    result[check.Key] = check.Value;
-                    if (check.Value is bool && !(bool)check.Value) exitCode = 16;
-                }
             }
             catch (Exception ex)
             {
@@ -968,7 +960,6 @@ namespace CodexToolsHost
             public void RefreshQuota() { }
             public void ShowSettings() { }
             public void RestartChatGpt() { RestartCalls++; }
-            public void RunMijiaShortcut(int index) { }
             public void Toast(string message) { }
         }
     }

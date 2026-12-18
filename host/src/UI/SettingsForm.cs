@@ -4,7 +4,6 @@ using System.Drawing;
 using System.IO.Ports;
 using System.Windows.Forms;
 using CodexToolsHost.Core;
-using CodexToolsHost.Mijia;
 using CodexToolsHost.Model;
 using CodexToolsHost.Monitor;
 using CodexToolsHost.Protocol;
@@ -26,8 +25,7 @@ namespace CodexToolsHost.UI
             "mediaPlayPause","mediaNext","mediaPrev",
             "scrollUp","scrollDown","cycleOled",
             "rgbStatus","rgbSolid","rgbBreath","rgbRainbow","rgbWave","rgbBlink","rgbOff",
-            "refreshQuota","showSettings",
-            "mijia1","mijia2","mijia3","mijia4","mijia5","mijia6","mijia7","mijia8"
+            "refreshQuota","showSettings"
         };
 
         private static readonly string[] ActionNamesZh = new string[]
@@ -39,9 +37,7 @@ namespace CodexToolsHost.UI
             "播放/暂停","下一曲","上一曲",
             "上滚","下滚","切换 OLED 页",
             "RGB 状态色","RGB 常亮","RGB 呼吸","RGB 彩虹","RGB 波动","RGB 闪烁","RGB 关闭",
-            "刷新额度","打开设置",
-            "米家快捷1","米家快捷2","米家快捷3","米家快捷4",
-            "米家快捷5","米家快捷6","米家快捷7","米家快捷8"
+            "刷新额度","打开设置"
         };
 
         private static readonly string[] EncActionsZh = new string[]
@@ -111,7 +107,6 @@ namespace CodexToolsHost.UI
         private TabPage _paperPage;
         private PaperSettingsPanel _paperPanel;
         private Button[] _navigationButtons;
-        private TabControl _servicesSections;
         private TabControl _diagnosticsSections;
         private DataGridView _grid;
         private ComboBox _encRotateAction;
@@ -168,7 +163,6 @@ namespace CodexToolsHost.UI
         private Label _diagnosticProviderHealth;
         private PcMetricsSnapshot _latestPcMetrics;
         private Label _migrationNotice;
-        private MijiaSettingsPanel _mijiaPanel;
 
         public SettingsForm(AppConfig config, BridgeService bridge)
             : this(config, bridge, null, null) { }
@@ -209,7 +203,7 @@ namespace CodexToolsHost.UI
             _goDisplayTimer.Tick += delegate
             {
                 if (_tabs.SelectedIndex == 0) UpdateOverview();
-                if (_tabs.SelectedIndex == 3 && _servicesSections.SelectedIndex == 0) UpdateOpenCodeGoDetails();
+                if (_tabs.SelectedIndex == 3) UpdateOpenCodeGoDetails();
                 if (_tabs.SelectedIndex == 4) UpdateDiagnostics();
             };
             _goDisplayTimer.Start();
@@ -266,7 +260,7 @@ namespace CodexToolsHost.UI
             {
                 UpdateNavigationSelection();
                 if (_tabs.SelectedIndex == 0) UpdateOverview();
-                if (_tabs.SelectedIndex == 3 && _servicesSections.SelectedIndex == 0) UpdateApiBalanceDetails();
+                if (_tabs.SelectedIndex == 3) UpdateApiBalanceDetails();
                 if (_tabs.SelectedIndex == 4)
                 {
                     UpdateDiagnostics();
@@ -533,21 +527,6 @@ namespace CodexToolsHost.UI
             return page;
         }
 
-        private TabPage BuildServicesTab()
-        {
-            var page = new TabPage("服务与集成") { Padding = new Padding(10) };
-            _servicesSections = new TabControl { Name = "servicesSections", Dock = DockStyle.Fill };
-            _servicesSections.TabPages.Add(BuildApiBalanceTab());
-            _servicesSections.TabPages.Add(BuildMijiaTab());
-            _servicesSections.SelectedIndexChanged += delegate
-            {
-                if (_tabs.SelectedIndex == 3 && _servicesSections.SelectedIndex == 0)
-                    UpdateApiBalanceDetails();
-            };
-            page.Controls.Add(_servicesSections);
-            return page;
-        }
-
         private TabPage BuildDiagnosticsTab()
         {
             var page = new TabPage("诊断与设置") { Padding = new Padding(10) };
@@ -589,15 +568,6 @@ namespace CodexToolsHost.UI
             };
             layout.Controls.Add(_diagnosticsSections, 0, 2);
             page.Controls.Add(layout);
-            return page;
-        }
-
-        private TabPage BuildMijiaTab()
-        {
-            TabPage page = new TabPage("米家控制");
-            _mijiaPanel = new MijiaSettingsPanel(_config.Mijia, _bridge.Mijia);
-            _mijiaPanel.Dock = DockStyle.Fill;
-            page.Controls.Add(_mijiaPanel);
             return page;
         }
 
@@ -738,9 +708,9 @@ namespace CodexToolsHost.UI
                 ? SerialPortSelection.Auto : SerialPortSelection.Normalize(text);
         }
 
-        private TabPage BuildApiBalanceTab()
+        private TabPage BuildServicesTab()
         {
-            TabPage page = new TabPage("API 余额");
+            TabPage page = new TabPage("服务与集成");
             bool paper = _bridge.UsesPaper;
             var layout = new TableLayoutPanel
             {
@@ -1773,8 +1743,7 @@ namespace CodexToolsHost.UI
 
         private void UpdateApiBalanceDetails()
         {
-            if (_dsTestResult == null || IsDisposed || _tabs.SelectedIndex != 3
-                || _servicesSections.SelectedIndex != 0) return;
+            if (_dsTestResult == null || IsDisposed || _tabs.SelectedIndex != 3) return;
             _dsTestResult.Text = string.IsNullOrEmpty(_bridge.DeepSeek.LastError)
                 ? "最近查询无错误" : "最近错误: " + _bridge.DeepSeek.LastError;
             UpdateOpenCodeGoDetails();
@@ -1782,8 +1751,7 @@ namespace CodexToolsHost.UI
 
         private void UpdateOpenCodeGoDetails()
         {
-            if (_goRollingValue == null || IsDisposed || _tabs.SelectedIndex != 3
-                || _servicesSections.SelectedIndex != 0) return;
+            if (_goRollingValue == null || IsDisposed || _tabs.SelectedIndex != 3) return;
             OpenCodeGoQuotaSnapshot snapshot = _bridge.OpenCodeGo.Quota
                 ?? OpenCodeGoQuotaSnapshot.EmptyStale();
             DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -1916,7 +1884,6 @@ namespace CodexToolsHost.UI
             if (FirmwareUpgradeInProgress) return;
             var previousHud = new HudPreferences(_config);
             StoreHudSettings();
-            if (_mijiaPanel != null) _mijiaPanel.ApplySettings();
             if (!_bridge.UsesPaper)
             {
                 foreach (DataGridViewRow row in _grid.Rows)

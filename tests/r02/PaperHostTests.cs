@@ -543,6 +543,12 @@ internal static class PaperHostTests
                 (reference.ContentType==AssemblyContentType.WindowsRuntime &&
                  new[]{"Windows.Foundation","Windows.Devices","Windows.Storage"}.Contains(reference.Name))),
             "release excludes development checks and references only framework and in-box BLE APIs");
+        Check(assembly.GetType("CodexToolsHost.Mijia.MijiaService") == null &&
+            assembly.GetType("CodexToolsHost.UI.MijiaSettingsPanel") == null &&
+            assembly.GetType("CodexToolsHost.Mijia.MijiaCliRunner") == null &&
+            typeof(AppConfig).GetProperty("Mijia") == null &&
+            typeof(BridgeService).GetMethod("RunMijiaShortcut") == null,
+            "removed home automation UI, service, CLI, settings and actions");
         var keys=assembly.GetType("CodexToolsHost.Paper.BooxKeys",true);
         var report=keys.GetMethod("Report",BindingFlags.Static|BindingFlags.NonPublic);
         foreach(bool arrows in new[]{false,true})foreach(int button in new[]{0,1}){
@@ -677,6 +683,18 @@ internal static class PaperHostTests
 
     private static void CheckStudioConfig(string output)
     {
+        string legacy = Path.Combine(output, "retired-config-" + Guid.NewGuid().ToString("N"));
+        var legacyConfig = AppConfig.LoadR02(legacy);
+        File.WriteAllText(legacyConfig.ConfigPath, "{\"configVersion\":14,\"booxEnabled\":true,\"mijia\":{\"autoRefresh\":true}," +
+            "\"bindings\":{\"btn0_click\":{\"action\":\"mijia1\"},\"btn1_click\":{\"action\":\"refreshQuota\"}}," +
+            "\"encoderRotate\":{\"action\":\"mijia8\"}}");
+        legacyConfig = AppConfig.LoadR02(legacy);
+        Check(legacyConfig.NeedsSave && legacyConfig.BooxEnabled && legacyConfig.Bindings["btn0_click"].Action == "none" &&
+            legacyConfig.Bindings["btn1_click"].Action == "refreshQuota" && legacyConfig.EncoderRotate.Action == "none",
+            "legacy scenes become no-ops without affecting other bindings or BOOX");
+        legacyConfig.Save();
+        Check(!File.ReadAllText(legacyConfig.ConfigPath).Contains("mijia") && !AppConfig.LoadR02(legacy).NeedsSave,
+            "obsolete settings removed on first run");
         string profile = Path.Combine(output, "stage2-config-" + Guid.NewGuid().ToString("N"));
         var config = AppConfig.LoadR02(profile);
         File.WriteAllText(config.ConfigPath, "{\"configVersion\":13,\"paperShowQuotaReset\":false," +

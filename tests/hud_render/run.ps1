@@ -15,7 +15,7 @@ if($Baseline){
 }
 $src=Join-Path $repo 'host\src'
 if($Lifecycle){
-    $sources=@('Actions','Core','Model','Monitor','Mijia','Paper','Protocol','Quota','Usage','Updates') | ForEach-Object {Get-ChildItem -LiteralPath (Join-Path $src $_) -Filter '*.cs' -Recurse | ForEach-Object FullName}
+    $sources=@('Actions','Core','Model','Monitor','Paper','Protocol','Quota','Usage','Updates') | ForEach-Object {Get-ChildItem -LiteralPath (Join-Path $src $_) -Filter '*.cs' -Recurse | ForEach-Object FullName}
     $sources+=@('UI\QuotaHudForm.cs','UI\HudDesktopLayer.cs','UI\QuotaHudActivity.cs','UI\QuotaHudRenderer.cs','UI\QuotaHudActivityRenderer.cs','UI\OledPixelRenderer.cs','UI\PaperHudRenderer.cs','UI\QuotaHudPresentation.cs','Tests\FakeSources.cs','Tests\MockDeviceLink.cs') | ForEach-Object {Join-Path $src $_}
     if(Test-Path -LiteralPath "$src\UI\LayeredWindowSurface.cs"){$sources+="$src\UI\LayeredWindowSurface.cs"}
     $sources+=Join-Path $PSScriptRoot 'Lifecycle.cs'

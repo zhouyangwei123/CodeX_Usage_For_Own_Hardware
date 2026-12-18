@@ -102,11 +102,22 @@ namespace CodexToolsHost.Paper
             }catch(Exception){Set("蓝牙写入中断");}
             finally{deferral.Complete();}
         }
-        private async Task<ulong> Target()
+        private readonly SemaphoreSlim changed=new SemaphoreSlim(0,1);
+        private void Wake()
         {
-            ulong address=0;
+            try{changed.Release();}catch(SemaphoreFullException){}
+        }
+        private void SubscribersChanged(GattLocalCharacteristic channel, object args){Wake();}
+        private sealed class Endpoint
+        {
+            internal ulong Address;
+            internal bool Connected;
+        }
+        private async Task<Endpoint> Target()
+        {
+            var endpoint=new Endpoint();
             var paired=await DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
-                new[]{"System.Devices.Aep.DeviceAddress"},DeviceInformationKind.AssociationEndpoint).AsOperation();
+                new[]{"System.Devices.Aep.DeviceAddress","System.Devices.Aep.IsConnected"},DeviceInformationKind.AssociationEndpoint).AsOperation();
             foreach(var d in paired){
                 if(!d.Pairing.IsPaired || !string.Equals(Name,d.Name,StringComparison.OrdinalIgnoreCase))continue;
                 object raw;
@@ -114,15 +125,17 @@ namespace CodexToolsHost.Paper
                 ulong candidate;
                 if(!ulong.TryParse(Convert.ToString(raw).Replace(":","").Replace("-",""),
                     System.Globalization.NumberStyles.HexNumber,System.Globalization.CultureInfo.InvariantCulture,out candidate))continue;
-                if(address!=0 && address!=candidate)throw new IOException("有多台同名设备");
-                address=candidate;
+                if(endpoint.Address!=0 && endpoint.Address!=candidate)throw new IOException("有多台同名设备");
+                endpoint.Address=candidate;
+                if(d.Properties.TryGetValue("System.Devices.Aep.IsConnected",out raw) && true.Equals(raw))
+                    endpoint.Connected=true;
             }
-            return address;
+            return endpoint;
         }
         private async Task<GattSubscribedClient> Find(GattLocalCharacteristic channel)
         {
             if(channel==null || channel.SubscribedClients.Count==0)return null;
-            ulong address=await Target();
+            ulong address=(await Target()).Address;
             if(address==0)return null;
             foreach(var sub in channel.SubscribedClients){
                 var id=sub.Session.DeviceId.Id;
@@ -141,7 +154,8 @@ namespace CodexToolsHost.Paper
         {
             var a=await BluetoothAdapter.GetDefaultAsync().AsOperation();
             if(a==null || !a.IsPeripheralRoleSupported)throw new IOException("蓝牙不支持外设模式");
-            if(await Target()==0)throw new IOException("未配对 BOOX P6+");
+            // Keep advertising while the reader forgets/re-pairs the PC.
+            // Paired target and active subscription are required for every actual send.
             var result=await GattServiceProvider.CreateAsync(Uuid(0x1812)).AsOperation();
             if(result.Error!=BluetoothError.Success)throw new IOException("无法注册键盘 "+result.Error);
             provider=result.ServiceProvider;
@@ -158,6 +172,8 @@ namespace CodexToolsHost.Paper
             await Characteristic(0x2a32,r|w|GattCharacteristicProperties.Write);
             lock(gate){
                 if(stopped)return;
+                input.SubscribedClientsChanged+=SubscribersChanged;
+                boot.SubscribedClientsChanged+=SubscribersChanged;
                 provider.StartAdvertising(new GattServiceProviderAdvertisingParameters{IsConnectable=true,IsDiscoverable=true});
             }
         }
@@ -174,10 +190,19 @@ namespace CodexToolsHost.Paper
                         else if(channel!=null && channel.SubscribedClients.Count!=0)Set("未匹配到 BOOX 订阅");
                         else if(provider.AdvertisementStatus==GattServiceProviderAdvertisementStatus.Started ||
                                 provider.AdvertisementStatus==GattServiceProviderAdvertisementStatus.StartedWithoutAllAdvertisementData)
-                            Set("等待小白马连接");
+                        {
+                            var endpoint=await Target();
+                            if(endpoint.Address==0)Set("等待配对 BOOX P6+");
+                            else if(endpoint.Connected)Set("蓝牙已连接，等待启用键盘");
+                            else if(provider.AdvertisementStatus==GattServiceProviderAdvertisementStatus.StartedWithoutAllAdvertisementData)
+                                Set("蓝牙广播不完整，等待连接");
+                            else Set("已配对，等待小白马连接");
+                        }
                         else Set("蓝牙广播 "+provider.AdvertisementStatus);
                     }catch(Exception ex){Set("等待重连 "+ex.HResult.ToString("X8"));}
-                    await Task.Delay(1600);
+                    // Subscription changes wake the loop immediately. Only check
+                    // for missed radio/association changes at a low idle rate.
+                    await changed.WaitAsync(Connected?12000:6000);
                 }
             }catch(IOException e){Set(e.Message);}
              catch(Exception e){Set("启动失败 "+e.HResult.ToString("X8"));}
@@ -212,7 +237,10 @@ namespace CodexToolsHost.Paper
         {
             lock(gate){
                 stopped=true;
+                if(input!=null)try{input.SubscribedClientsChanged-=SubscribersChanged;}catch(Exception){}
+                if(boot!=null)try{boot.SubscribedClientsChanged-=SubscribersChanged;}catch(Exception){}
                 if(provider!=null)try{provider.StopAdvertising();}catch(Exception){}
+                Wake();
             }
         }
 #else

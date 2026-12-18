@@ -26,7 +26,7 @@ internal static class Runtime
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         string directory = args[0]; int seconds = int.Parse(args[1]); Directory.CreateDirectory(directory);
         var json = new JavaScriptSerializer(); var rows = new List<object>();
-        var config = AppConfig.Load(directory, directory); config.Mijia.AutoRefresh = false; config.QuotaHudStyle = "glass";
+        var config = AppConfig.Load(directory, directory); config.QuotaHudStyle = "glass";
         if(args.Length>2&&args[2]=="unpinned")config.QuotaHudTopMost=false;
         var source = CodexStatusProvider.CreateDefault(30); var device = new MockDeviceLink();
         var pc = new PcMonitorService(new WindowsPcMetricsProvider(), 2000);

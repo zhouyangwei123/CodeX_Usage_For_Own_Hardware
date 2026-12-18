@@ -101,14 +101,6 @@ namespace CodexToolsHost.Tests
                             SavePreview(form, outputPath, "ui-page-" + i);
                         }
                         tabs.SelectedIndex = 3;
-                        var services = tabs.TabPages[3].Controls.OfType<TabControl>().First();
-                        services.SelectedIndex = 1;
-                        form.PerformLayout();
-                        form.Update();
-                        var executeButtons = FindTaggedButtons(services.TabPages[1], "mijia-execute");
-                        checks["mijiaRowsAligned"] = executeButtons.Count == 8
-                            && executeButtons.All(button => button.Height <= 35);
-                        SavePreview(form, outputPath, "ui-services-mijia");
                         tabs.SelectedIndex = 4;
                         Label providerHealth = typeof(SettingsForm).GetField("_diagnosticProviderHealth",
                             BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form) as Label;
@@ -125,10 +117,7 @@ namespace CodexToolsHost.Tests
                         tabs.SelectedIndex = 1;
                         SavePreview(form, outputPath, "ui-min-buttons");
                         tabs.SelectedIndex = 3;
-                        services.SelectedIndex = 0;
                         SavePreview(form, outputPath, "ui-min-services");
-                        services.SelectedIndex = 1;
-                        SavePreview(form, outputPath, "ui-min-mijia");
                         tabs.SelectedIndex = 4;
                         diagnostics.SelectedIndex = 0;
                         SavePreview(form, outputPath, "ui-min-diagnostics");
@@ -165,17 +154,6 @@ namespace CodexToolsHost.Tests
                 Directory.CreateDirectory(Path.GetDirectoryName(imagePath));
                 bitmap.Save(imagePath, ImageFormat.Png);
             }
-        }
-
-        private static List<Button> FindTaggedButtons(Control root, string tag)
-        {
-            var buttons = new List<Button>();
-            Button button = root as Button;
-            if (button != null && string.Equals(button.Tag as string, tag, StringComparison.Ordinal))
-                buttons.Add(button);
-            foreach (Control child in root.Controls)
-                buttons.AddRange(FindTaggedButtons(child, tag));
-            return buttons;
         }
 
         private static bool CheckHiddenApiErrorRefresh()
@@ -286,7 +264,6 @@ namespace CodexToolsHost.Tests
             public void RefreshQuota() { _action(); }
             public void ShowSettings() { _action(); }
             public void RestartChatGpt() { _action(); }
-            public void RunMijiaShortcut(int index) { _action(); }
             public void Toast(string message) { _action(); }
         }
     }

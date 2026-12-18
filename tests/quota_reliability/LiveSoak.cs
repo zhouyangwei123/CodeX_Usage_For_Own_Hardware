@@ -20,7 +20,7 @@ internal static class LiveSoak
         Directory.CreateDirectory(directory);
         var json = new JavaScriptSerializer();
         var source = CodexStatusProvider.CreateDefault(30);
-        var config = AppConfig.CreateDefault(); config.QuotaHudVisible = false; config.Mijia.AutoRefresh = false;
+        var config = AppConfig.CreateDefault(); config.QuotaHudVisible = false;
         var device = new MockDeviceLink();
         var pc = new PcMonitorService(new WindowsPcMetricsProvider(), 2000);
         ConstructorInfo constructor = null;

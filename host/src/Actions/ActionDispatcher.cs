@@ -12,7 +12,6 @@ namespace CodexToolsHost.Actions
         void RefreshQuota();
         void ShowSettings();
         void RestartChatGpt();
-        void RunMijiaShortcut(int index);
         void Toast(string message);
     }
 
@@ -111,14 +110,6 @@ namespace CodexToolsHost.Actions
                 case "showsettings":
                     host.ShowSettings();
                     break;
-                case "mijia1": host.RunMijiaShortcut(0); break;
-                case "mijia2": host.RunMijiaShortcut(1); break;
-                case "mijia3": host.RunMijiaShortcut(2); break;
-                case "mijia4": host.RunMijiaShortcut(3); break;
-                case "mijia5": host.RunMijiaShortcut(4); break;
-                case "mijia6": host.RunMijiaShortcut(5); break;
-                case "mijia7": host.RunMijiaShortcut(6); break;
-                case "mijia8": host.RunMijiaShortcut(7); break;
             }
         }
 

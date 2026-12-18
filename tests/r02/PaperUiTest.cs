@@ -490,9 +490,12 @@ internal static class PaperUiTest
             tabs.SelectedIndex = index;
             TabPage page = tabs.SelectedTab;
             TabControl sections = null;
-            if (index == 3 || index == 4 || index == 5)
+            if (index == 3 && (page.Controls.Find("servicesSections", true).Length != 0 ||
+                page.Text != "服务与集成" || page.Controls.Count == 0))
+                throw new Exception("Services should directly show the remaining quota controls");
+            if (index == 4 || index == 5)
             {
-                string key = index == 3 ? "servicesSections" : index == 4 ? "diagnosticsSections" : "usageDetails";
+                string key = index == 4 ? "diagnosticsSections" : "usageDetails";
                 sections = page.Controls.Find(key, true).OfType<TabControl>().Single();
             }
             if (names[index] == "reader")
