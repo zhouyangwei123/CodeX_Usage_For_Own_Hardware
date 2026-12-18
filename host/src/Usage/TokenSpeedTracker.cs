@@ -28,8 +28,8 @@ namespace CodexToolsHost.Usage
         }
     }
 
-    // Same numeric rules as tests/token_rate/live_console.py. The existing bounded
-    // usage reader owns discovery, file offsets and cancellation; no second reader.
+    // Measure the entire response, including first-token wait and tool argument
+    // generation. Never divide the whole output by a subset of completed items.
     internal sealed class TokenSpeedTracker
     {
         private const long CurrentMs = 60000;
@@ -42,23 +42,44 @@ namespace CodexToolsHost.Usage
             internal long Started, At, UsageAt, SpeedAt;
             internal bool HasStart, Finished, BadTiming;
             internal double? Speed;
-            internal readonly HashSet<string> Items = new HashSet<string>(StringComparer.Ordinal);
-            internal readonly HashSet<string> Responses = new HashSet<string>(StringComparer.Ordinal);
-            internal readonly List<Tuple<long, long>> Pending = new List<Tuple<long, long>>();
-            internal readonly Queue<Tuple<long, long>> Recent = new Queue<Tuple<long, long>>();
+            private readonly HashSet<string> requested = new HashSet<string>(StringComparer.Ordinal);
+            private readonly HashSet<string> waiting = new HashSet<string>(StringComparer.Ordinal);
+            private readonly HashSet<string> Responses = new HashSet<string>(StringComparer.Ordinal);
+            private readonly Queue<Tuple<long, long>> Recent = new Queue<Tuple<long, long>>();
+            private long boundary, firstItem;
+            private bool missingCall;
             internal Turn(long at) { Started = At = at; }
 
-            internal void Item(Dictionary<string, object> payload, long stamp)
+            internal void Start(long at)
             {
-                At = Math.Max(At, stamp);
-                var item = UsageScanner.Object(payload, "item");
-                string kind = UsageScanner.Text(item, "type"), id = UsageScanner.Text(item, "id");
-                if ((kind != "Reasoning" && kind != "AgentMessage") || id == null || !Items.Add(kind + ":" + id)) return;
-                long start, end;
-                try { start = UsageScanner.Number(payload, "started_at_ms", true); end = UsageScanner.Number(payload, "completed_at_ms", true); }
-                catch (FormatException) { BadTiming = true; return; }
-                if (start <= 0 || end <= start || end - start > 600000 || end > stamp + 1000) { BadTiming = true; return; }
-                Pending.Add(Tuple.Create(start, end));
+                Started=at;HasStart=true;
+                if(UsageAt==0)boundary=at;
+            }
+
+            internal void Tool(bool result,string id,long stamp)
+            {
+                if(Finished || !HasStart || stamp<Started || stamp<UsageAt)return;
+                if(result)
+                {
+                    // An unrelated, duplicated or late result cannot reset the clock.
+                    if(id==null || !waiting.Remove(id))return;
+                    if(waiting.Count==0 && !missingCall) boundary=Math.Max(stamp,UsageAt);
+                }
+                else if(string.IsNullOrEmpty(id) || requested.Count>=256)missingCall=true;
+                else requested.Add(id);
+            }
+
+            internal void Item(Dictionary<string, object> payload,long stamp)
+            {
+                At=Math.Max(At,stamp);
+                string kind=UsageScanner.Text(UsageScanner.Object(payload,"item"),"type");
+                if(kind!="Reasoning" && kind!="AgentMessage")return;
+                // Only a consistency check. A zero-duration item is not an
+                // independent response timer, and tool-only responses are valid.
+                try{
+                    long start=UsageScanner.Number(payload,"started_at_ms",true);
+                    if(start>0 && (firstItem==0 || start<firstItem))firstItem=start;
+                }catch(FormatException){BadTiming=true;}
             }
 
             internal bool Usage(Dictionary<string, object> payload, long stamp, string response)
@@ -82,9 +103,10 @@ namespace CodexToolsHost.Usage
                     Skip(stamp); return false;
                 }
                 Responses.Add(response);
-                long duration = UnionMs(Pending);
-                bool usable = !BadTiming && Pending.All(p => p.Item1 >= UsageAt && p.Item2 <= stamp)
-                    && duration >= 250 && output > 0 && output * 1000d / duration <= 100000;
+                long duration=stamp-boundary;
+                bool usable=HasStart && !Finished && boundary>0 && waiting.Count==0 && !BadTiming &&
+                    (firstItem==0 || firstItem>=boundary) && duration>=250 && duration<=600000 &&
+                    output>0 && output*1000d/duration<=100000;
                 Skip(stamp); At = Math.Max(At, stamp);
                 if (!usable) return true;
                 Recent.Enqueue(Tuple.Create(output, duration));
@@ -97,19 +119,29 @@ namespace CodexToolsHost.Usage
                 SpeedAt = stamp;
                 return true;
             }
-            internal void Skip(long stamp) { Pending.Clear(); BadTiming = false; UsageAt = Math.Max(UsageAt, stamp); }
+            internal void Skip(long stamp)
+            {
+                // The next response has no trustworthy origin until ALL the
+                // outputs of this batch have arrived. Do not infer one from
+                // the preceding token count or from a short reasoning span.
+                waiting.Clear();
+                if(!missingCall) waiting.UnionWith(requested);
+                requested.Clear();missingCall=false;boundary=firstItem=0;
+                BadTiming=false;UsageAt=Math.Max(UsageAt,stamp);
+            }
         }
 
-        internal static long UnionMs(IEnumerable<Tuple<long, long>> intervals)
+        internal void Tool(string source,string kind,string id,long stamp)
         {
-            long end = 0, total = 0;
-            foreach (var item in intervals.OrderBy(p => p.Item1).ThenBy(p => p.Item2))
+            Turn turn;
+            if(source==null || !latest.TryGetValue(source,out turn))return;
+            switch(kind)
             {
-                if (item.Item2 <= item.Item1) continue;
-                total += Math.Max(0, item.Item2 - Math.Max(item.Item1, end));
-                end = Math.Max(end, item.Item2);
+                case "function_call":case "custom_tool_call":case "tool_search_call":
+                    turn.Tool(false,id,stamp);break;
+                case "function_call_output":case "custom_tool_call_output":case "tool_search_output":
+                    turn.Tool(true,id,stamp);break;
             }
-            return total;
         }
 
         internal void Observe(Dictionary<string, object> record, string identity)
@@ -118,6 +150,12 @@ namespace CodexToolsHost.Usage
             var payload = UsageScanner.Object(record, "payload");
             string source = UsageScanner.Text(payload, "thread_id") ?? identity;
             string turnId = UsageScanner.Text(payload, "turn_id"), kind = UsageScanner.Text(payload, "type");
+            if(type=="response_item"){
+                DateTimeOffset at;
+                if(DateTimeOffset.TryParse(UsageScanner.Text(record,"timestamp"),CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out at))
+                    Tool(source,kind,UsageScanner.Text(payload,"call_id"),at.ToUnixTimeMilliseconds());
+                return;
+            }
             if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(turnId)) return;
             if (type != "token_usage_record" && !(type == "event_msg" &&
                 (kind == "task_started" || kind == "item_completed" || kind == "task_complete" || kind == "turn_aborted"))) return;
@@ -128,7 +166,7 @@ namespace CodexToolsHost.Usage
             var key = Tuple.Create(source, turnId); Turn turn;
             if (!turns.TryGetValue(key, out turn)) { turn = new Turn(stamp); turns.Add(key, turn); }
             if (type == "event_msg" && kind == "task_started" && !turn.HasStart)
-            { turn.Started = stamp; turn.HasStart = true; }
+            { turn.Start(stamp); }
             if (type == "token_usage_record")
             {
                 string response = UsageScanner.Text(payload, "response_id");

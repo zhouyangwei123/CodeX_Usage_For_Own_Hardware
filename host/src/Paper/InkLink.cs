@@ -86,14 +86,49 @@ namespace CodexToolsHost.Paper
         }
         internal bool SetFullRefresh(bool full)
         { return CanReadStory && _bridge.Paper.InkCommand(6,(byte)(full?1:0),0); }
+        private volatile BooxKeys _boox;
+        internal string BooxStatus { get { var b=_boox; return b==null?"已停用":b.Status; } }
+        internal void ConfigureBoox(bool enable)
+        {
+            var prior=_boox;
+            _boox=null;
+            if(prior!=null)prior.Dispose();
+            if(!enable || _disposed)return;
+            var keys=new BooxKeys(delegate(string status){
+                // One current status only. No addresses, content or key history.
+                if(_config==null || String.IsNullOrEmpty(_config.ConfigPath))return;
+                try{File.WriteAllText(Path.Combine(Path.GetDirectoryName(_config.ConfigPath),"boox-status.txt"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")+" "+status);}
+                catch(IOException){}catch(UnauthorizedAccessException){}
+            });
+            _boox=keys;keys.Start();
+        }
+
+        internal enum KeyRoute { Wait, Book, Boox, Monitor }
+        internal static KeyRoute RouteKey(InkStatus ink,bool boox)
+        {
+            if(ink==null || ink.Busy)return KeyRoute.Wait;
+            if(ink.Playing)return KeyRoute.Book;
+            return boox?KeyRoute.Boox:KeyRoute.Monitor;
+        }
         internal string SelectInk(int button)
         {
             if (!InkReady) return "需连接 R0.2 App 0.10";
             var ink=CurrentInk;
             if (ink==null) return "等待设备响应";
-            if (!ink.Playing && !CanReadStory) return "切页需 App 0.12";
-            if (ink.Busy) return "墨水屏刷新中";
-            return _bridge.Paper.InkCommand((byte)(ink.Playing?1:5),(byte)button,ink.Revision) ? (button==0?"A":"B") : "连接已断开";
+            var remote=_boox;
+            var route=RouteKey(ink,remote!=null);
+            if(route==KeyRoute.Wait)return "墨水屏刷新中";
+            if(route==KeyRoute.Boox){
+                var board=BookDevice;
+                return remote.Page(button,_config!=null && _config.BooxArrows,delegate{
+                    var current=CurrentInk;
+                    return !_disposed && remote==_boox && board==BookDevice &&
+                        RouteKey(current,true)==KeyRoute.Boox && current.Revision==ink.Revision;
+                });
+            }
+            if(route==KeyRoute.Monitor && !CanReadStory)return "切页需 App 0.12";
+            return _bridge.Paper.InkCommand((byte)(route==KeyRoute.Book?1:5),(byte)button,ink.Revision) ? (button==0?"A":"B") : "连接已断开";
         }
         private void OpenInk(string profile)
         {

@@ -385,12 +385,62 @@ namespace CodexToolsHost.Usage
             state.Offset = state.Length;
         }
 
+        // Inspect top-level envelope fields only. Skip quoted values in place,
+        // including arguments preceding call_id. Never decode tool I/O as JSON
+        // or search it for forged timestamps, tool events or token counts.
+        private void ToolEnvelope(byte[] bytes,int count,string source)
+        {
+            string time=null,kind=null,id=null;
+            int depth=0,payload=0;
+            for(int i=0;i<count;i++)
+            {
+                byte c=bytes[i];
+                if(c=='{' || c=='['){depth++;continue;}
+                if(c=='}' || c==']'){if(depth==payload)payload=0;depth--;continue;}
+                if(c!='"')continue;
+                int first=++i;
+                while(i<count && bytes[i]!='"'){if(bytes[i]=='\\')i++;i++;}
+                int len=i-first,colon=i+1;
+                while(colon<count && bytes[colon]<=32)colon++;
+                if(colon>=count || bytes[colon]!=':' || len>12 || depth>2)continue;
+                string key=Encoding.ASCII.GetString(bytes,first,len);
+                int val=colon+1;
+                while(val<count && bytes[val]<=32)val++;
+                if(val>=count)return;
+                if(depth==1 && key=="payload" && bytes[val]=='{'){payload=2;continue;}
+                if(bytes[val]!='"' || !(depth==1 && key=="timestamp" ||
+                   depth==2 && payload==2 && (key=="type" || key=="call_id")))continue;
+                int end=val+1;
+                while(end<count && bytes[end]!='"' && bytes[end]!='\\' && end-val<=160)end++;
+                if(end>=count || bytes[end]!='"')return;
+                string text=Encoding.ASCII.GetString(bytes,val+1,end-val-1);
+                if(key=="timestamp")time=text;
+                else if(key=="call_id")id=text;
+                else{
+                    kind=text;
+                    if(!kind.EndsWith("_call",StringComparison.Ordinal) &&
+                       !kind.EndsWith("_output",StringComparison.Ordinal))return;
+                }
+                if(time!=null && kind!=null && id!=null)break;
+                i=end;
+            }
+            DateTimeOffset dt;
+            if(kind!=null && DateTimeOffset.TryParse(time,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out dt))
+                speed.Tool(source,kind,id,dt.ToUnixTimeMilliseconds());
+        }
+
         private void ParseLine(MemoryStream line, FileState state, bool archive)
         {
             // Inspect only the envelope before decoding large tool bodies.
             int n = (int)line.Length;
             string head = Encoding.UTF8.GetString(line.GetBuffer(), 0, Math.Min(n, 256));
-            if (head.Contains("\"response_item\"") || head.Contains("\"compacted\"")) return;
+            if (head.Contains("\"response_item\""))
+            {
+                if(!archive && state.Id!=null && !state.InheritedContext)
+                    ToolEnvelope(line.GetBuffer(),n,state.Id);
+                return;
+            }
+            if(head.Contains("\"compacted\""))return;
             Parse((n <= 256 ? head : Encoding.UTF8.GetString(line.GetBuffer(), 0, n)).TrimStart('\uFEFF'), state, archive);
         }
 

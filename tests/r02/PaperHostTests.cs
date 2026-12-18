@@ -539,8 +539,28 @@ internal static class PaperHostTests
                 BindingFlags.Static | BindingFlags.NonPublic) == null &&
             assembly.GetReferencedAssemblies().All(reference => reference.Name == "mscorlib" ||
                 reference.Name.StartsWith("System", StringComparison.Ordinal) || reference.Name == "WindowsBase" ||
-                reference.Name.StartsWith("UIAutomation", StringComparison.Ordinal)),
-            "release EXE excludes development checks and retains framework-only assembly references");
+                reference.Name.StartsWith("UIAutomation", StringComparison.Ordinal) ||
+                (reference.ContentType==AssemblyContentType.WindowsRuntime &&
+                 new[]{"Windows.Foundation","Windows.Devices","Windows.Storage"}.Contains(reference.Name))),
+            "release excludes development checks and references only framework and in-box BLE APIs");
+        var keys=assembly.GetType("CodexToolsHost.Paper.BooxKeys",true);
+        var report=keys.GetMethod("Report",BindingFlags.Static|BindingFlags.NonPublic);
+        foreach(bool arrows in new[]{false,true})foreach(int button in new[]{0,1}){
+            byte[] actual=(byte[])report.Invoke(null,new object[]{button,arrows});
+            byte expected=arrows?(byte)(button==0?0x4f:0x50):(byte)(button==0?0x4e:0x4b);
+            Check(actual.SequenceEqual(new byte[]{0,0,expected,0,0,0,0,0}),"single-key BOOX BLE input report");
+        }
+        var route=typeof(PaperSync).GetMethod("RouteKey",BindingFlags.Static|BindingFlags.NonPublic);
+        var inkType=assembly.GetType("CodexToolsHost.Paper.InkStatus",true);
+        foreach(bool remote in new[]{false,true}){
+            foreach(bool reading in new[]{false,true})foreach(bool busy in new[]{false,true}){
+                byte[] state=new byte[15];state[1]=(byte)(reading?1:0);state[2]=(byte)(busy?1:0);
+                var ink=Activator.CreateInstance(inkType,BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{state},null);
+                var expected=busy?"Wait":reading?"Book":remote?"Boox":"Monitor";
+                Check(route.Invoke(null,new object[]{ink,remote}).ToString()==expected,"exclusive A/B routing "+expected);
+            }
+            Check(route.Invoke(null,new object[]{null,remote}).ToString()=="Wait","missing board state never forwards");
+        }
     }
 
     private static void SaveStudioPreview(string output, string name, byte[] frame)

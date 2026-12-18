@@ -39,6 +39,32 @@ internal static class HostTokenSpeedTests
     }
     static string Row(string type, object payload, DateTimeOffset at)
     { return Json.Serialize(new { type = type, payload = payload, timestamp = at.ToString("o") }) + "\n"; }
+    static void PairedTools(string output)
+    {
+        string home = Path.Combine(output, "paired-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(home, "sessions"));
+        string path = Path.Combine(home, "sessions", "page.jsonl");
+        var now = DateTimeOffset.UtcNow.AddSeconds(-1);
+        string text = Row("session_meta", new { id = "test" }, now.AddSeconds(-45));
+        text += Row("event_msg", new { type = "task_started", turn_id = "turn" }, now.AddSeconds(-40));
+        text += Row("response_item", new { type = "function_call", arguments = "{\"call_id\":\"wrong\"}" +
+            new string('x', 10000), call_id = "a" }, now.AddSeconds(-30));
+        text += Row("response_item", new { type = "custom_tool_call", call_id = "b" }, now.AddSeconds(-30));
+        text += Row("token_usage_record", new { turn_id = "turn", response_id = "one",
+            usage = new { input_tokens = 100, output_tokens = 350, total_tokens = 450 } }, now.AddSeconds(-30));
+        text += Row("response_item", new { type = "custom_tool_call_output", call_id = "b" }, now.AddSeconds(-28));
+        text += Row("response_item", new { type = "function_call_output", call_id = "a" }, now.AddSeconds(-10));
+        text += Row("response_item", new { type = "function_call_output", call_id = "a" }, now.AddSeconds(-2));
+        text += Row("event_msg", new { type = "item_completed", turn_id = "turn",
+            started_at_ms = now.AddSeconds(-1).ToUnixTimeMilliseconds(), completed_at_ms = now.ToUnixTimeMilliseconds(),
+            item = new { type = "Reasoning", id = "short" } }, now);
+        text += Row("token_usage_record", new { turn_id = "turn", response_id = "two",
+            usage = new { input_tokens = 100, output_tokens = 550, total_tokens = 650 } }, now);
+        File.WriteAllText(path, text);
+        var speed = new UsageScanner(home).Scan(CancellationToken.None).TokenSpeed;
+        // First 35/s, then 900/20=45/s in the rolling window. EMA = 38.5/s.
+        Check(speed.IsReady && speed.TokensPerSecond == 38.5, "paired calls, duplicate results and nested argument text");
+    }
     static void Service(string output)
     {
         string home = Path.Combine(output, "中文 service " + Guid.NewGuid().ToString("N"));
@@ -46,9 +72,9 @@ internal static class HostTokenSpeedTests
         string path = Path.Combine(home, "sessions", "page.jsonl");
         var now = DateTimeOffset.UtcNow;
         string text = Row("session_meta", new { id = "one", history_mode = "paginated" }, now.AddMinutes(-1));
-        text += Row("event_msg", new { type = "task_started", turn_id = "turn" }, now.AddSeconds(-12));
+        text += Row("event_msg", new { type = "task_started", turn_id = "turn" }, now.AddMilliseconds(-10500));
         text += Row("event_msg", new { type = "item_completed", thread_id = "one", turn_id = "turn",
-            started_at_ms = now.AddSeconds(-11).ToUnixTimeMilliseconds(), completed_at_ms = now.AddSeconds(-1).ToUnixTimeMilliseconds(),
+            started_at_ms = now.AddSeconds(-3).ToUnixTimeMilliseconds(), completed_at_ms = now.AddSeconds(-1).ToUnixTimeMilliseconds(),
             item = new { type = "Reasoning", id = "reason" } }, now.AddSeconds(-1));
         text += Row("token_usage_record", new { thread_id = "one", turn_id = "turn", response_id = "response",
             usage = new { input_tokens = 1000, output_tokens = 1000, total_tokens = 2000 } }, now.AddMilliseconds(-500));
@@ -58,7 +84,7 @@ internal static class HostTokenSpeedTests
             service.Start();
             var end = DateTime.UtcNow.AddSeconds(5);
             while (DateTime.UtcNow < end && (service.Report.TokenSpeed == null || service.Report.TokenSpeed.TokensPerSecond != 100)) Thread.Sleep(20);
-            Check(service.Report.TokenSpeed != null && service.Report.TokenSpeed.TokensPerSecond == 100, "actual service reads model timing");
+            Check(service.Report.TokenSpeed != null && service.Report.TokenSpeed.TokensPerSecond == 100, "service uses 10s total, not 2s of reasoning");
             File.AppendAllText(path, Row("event_msg", new { type = "task_complete", turn_id = "turn" }, DateTimeOffset.UtcNow));
             end = DateTime.UtcNow.AddSeconds(3);
             while (DateTime.UtcNow < end && service.Report.TokenSpeed.TokensPerSecond != 0) Thread.Sleep(20);
@@ -142,7 +168,7 @@ internal static class HostTokenSpeedTests
         try
         {
             string output = Path.GetFullPath(args[1]); Directory.CreateDirectory(output);
-            Fixtures(args[0]); Service(output); Pixels(output);
+            Fixtures(args[0]); PairedTools(output); Service(output); Pixels(output);
             if (args.Contains("--live"))
             { string home = args.FirstOrDefault(a => a.StartsWith("--probe-home=", StringComparison.Ordinal));
               Live(output, home == null ? null : home.Substring("--probe-home=".Length)); }

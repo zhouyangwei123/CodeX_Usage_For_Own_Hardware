@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import time
 
-from probe import event_ms, union_ms
+from probe import event_ms
 
 TITLE = "CodeX Token Speed - Live Test"
 ALPHA = .35
@@ -27,8 +27,11 @@ class Turn:
         self.at = started
         self.usage_at = 0
         self.responses = {}
-        self.items = set()
-        self.pending = []
+        self.boundary = started if has_start else 0
+        self.first_item = 0
+        self.requested = set()
+        self.waiting = set()
+        self.missing_call = False
         self.bad_timing = False
         self.recent = deque(maxlen=5)
         self.input = self.output = self.cache = self.accepted_output = self.accepted_ms = 0
@@ -39,23 +42,37 @@ class Turn:
         self.measurements = 0
         self.quality = Counter()
 
+    def tool(self, kind, call, stamp):
+        if self.finished or not self.has_start or stamp < max(self.started, self.usage_at):
+            return
+        if kind in ("function_call", "custom_tool_call", "tool_search_call"):
+            if not isinstance(call, str) or not call or len(self.requested) >= 256:
+                self.missing_call = True
+            else:
+                self.requested.add(call)
+        elif kind in ("function_call_output", "custom_tool_call_output", "tool_search_output"):
+            if isinstance(call, str) and call in self.waiting:
+                self.waiting.remove(call)
+                if not self.waiting and not self.missing_call:
+                    self.boundary = stamp
+
+    def advance(self, stamp):
+        self.waiting = set() if self.missing_call else self.requested
+        self.requested = set()
+        self.missing_call = self.bad_timing = False
+        self.boundary = self.first_item = 0
+        self.usage_at = max(self.usage_at, stamp)
+
     def item(self, payload, stamp):
-        item = payload.get("item")
-        if not isinstance(item, dict):
-            return
-        kind, identity = item.get("type"), item.get("id")
         self.at = max(self.at, stamp)
-        if kind not in ("Reasoning", "AgentMessage") or not isinstance(identity, str):
+        item = payload.get("item")
+        if not isinstance(item, dict) or item.get("type") not in ("Reasoning", "AgentMessage"):
             return
-        if (kind, identity) in self.items:
-            return
-        self.items.add((kind, identity))
-        start, end = payload.get("started_at_ms"), payload.get("completed_at_ms")
-        if (type(start) is not int or type(end) is not int or start <= 0
-                or not 0 < end-start <= MAX_ITEM_MS or end > stamp+1000):
+        start = payload.get("started_at_ms")
+        if type(start) is not int or start < 0:
             self.bad_timing = True
-            return
-        self.pending.append((start, end))
+        elif start and (not self.first_item or start < self.first_item):
+            self.first_item = start
         if not self.finished:
             self.status = "正在处理响应"
 
@@ -69,21 +86,19 @@ class Turn:
                 or values[1] > values[0] or values[3] > values[2]
                 or usage.get("total_tokens", values[0]+values[2]) != values[0]+values[2]):
             self.quality["invalid_usage"] += 1
-            self.pending.clear()
-            self.bad_timing = False
-            self.usage_at = max(self.usage_at, stamp)
+            self.advance(stamp)
             return
         self.responses[response] = (stamp, tuple(values))
         self.input += values[0]
         self.cache += values[1]
         self.output += values[2]
-        duration = union_ms(self.pending)
-        aligned = all(a >= self.usage_at and b <= stamp for a, b in self.pending)
-        usable = (not self.bad_timing and aligned and duration >= MIN_RESPONSE_MS
+        duration = stamp - self.boundary
+        usable = (self.has_start and not self.finished and self.boundary > 0
+                  and not self.waiting and not self.bad_timing
+                  and (not self.first_item or self.first_item >= self.boundary)
+                  and MIN_RESPONSE_MS <= duration <= MAX_ITEM_MS
                   and values[2] > 0 and values[2]*1000/duration <= MAX_TPS)
-        self.pending.clear()
-        self.bad_timing = False
-        self.usage_at = max(self.usage_at, stamp)
+        self.advance(stamp)
         self.at = max(self.at, stamp)
         if not self.finished:
             self.status = "等待下一段响应"
@@ -150,6 +165,10 @@ class Monitor:
             return
         sub, turn_id = q.get("type"), q.get("turn_id")
         stamp = event_ms(row)
+        if kind == "response_item":
+            if source in self.latest and stamp is not None:
+                self.latest[source].tool(sub, q.get("call_id"), stamp)
+            return
         if stamp is None or not isinstance(turn_id, str):
             return
         key = (source, turn_id)
@@ -160,6 +179,8 @@ class Monitor:
         if kind == "event_msg" and sub == "task_started" and not turn.has_start:
             turn.started = stamp
             turn.has_start = True
+            if not turn.usage_at:
+                turn.boundary = stamp
         if kind == "token_usage_record":
             if not turn.has_start:
                 self.coverage["usage_without_turn_start"] += 1
@@ -168,9 +189,7 @@ class Monitor:
                 owner = self.response_owners.setdefault(response, key)
                 if owner != key:
                     self.coverage["inherited_response_duplicates"] += 1
-                    turn.pending.clear()
-                    turn.bad_timing = False
-                    turn.usage_at = max(turn.usage_at, stamp)
+                    turn.advance(stamp)
                     return
             turn.usage(q, stamp)
         elif kind == "event_msg" and sub == "item_completed":
@@ -200,7 +219,7 @@ class Monitor:
         for line in lines:
             if not any(tag in line for tag in
                        (b'"session_meta"', b'"task_started"', b'"task_complete"', b'"turn_aborted"',
-                        b'"item_completed"', b'"token_usage_record"')):
+                        b'"item_completed"', b'"token_usage_record"', b'"response_item"')):
                 continue
             try:
                 row = json.loads(line)

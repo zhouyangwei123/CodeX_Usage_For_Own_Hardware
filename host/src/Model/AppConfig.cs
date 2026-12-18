@@ -163,6 +163,8 @@ namespace CodexToolsHost.Model
         public bool QuotaHudTopMost { get; set; }
         public string QuotaHudStyle { get; set; }
         public bool PaperGameUsage { get; set; }
+        public bool BooxEnabled { get; set; }
+        public bool BooxArrows { get; set; }
         public bool PaperHudFollowBoard { get; set; }
         public int PaperHudSizePixels { get; set; }
         public bool PaperShowQuotaReset { get; set; }
@@ -334,6 +336,8 @@ namespace CodexToolsHost.Model
             {
                 PaperHudSizePixels = NormalizePaperHudSize(PaperHudSizePixels);
                 values["paperGameUsage"] = PaperGameUsage;
+                values["booxEnabled"] = BooxEnabled;
+                values["booxArrows"] = BooxArrows;
                 values["paperHudFollowBoard"] = PaperHudFollowBoard;
                 values["paperHudSizePixels"] = PaperHudSizePixels;
                 values["paperShowQuotaReset"] = PaperShowQuotaReset;
@@ -500,6 +504,8 @@ namespace CodexToolsHost.Model
             if (_paperProfile)
             {
                 PaperGameUsage = ReadBool(values, "paperGameUsage") ?? true;
+                BooxEnabled = ReadBool(values, "booxEnabled") ?? false;
+                BooxArrows = ReadBool(values, "booxArrows") ?? false;
                 PaperHudFollowBoard = ReadBool(values, "paperHudFollowBoard") ?? false;
                 PaperHudSizePixels = NormalizePaperHudSize(ReadInt(values, "paperHudSizePixels") ?? PaperHudSizePixels);
                 PaperShowQuotaReset = ReadBool(values, "paperShowQuotaReset") ?? true;

@@ -39,6 +39,10 @@ def usage(source, turn, response, at, output, input=1000):
                    "total_tokens": input+output}}, at)
 
 
+def tool(source, turn, kind, identity, at):
+    emit(source, turn, "response_item", {"type": kind, "call_id": identity}, at)
+
+
 def end(source, turn, at, aborted=False):
     emit(source, turn, "event_msg", {"type": "turn_aborted" if aborted else "task_complete"}, at)
 
@@ -64,7 +68,23 @@ model("a", "turn", "one", 2000, 8000); usage("a", "turn", "shared", 12000, 1000)
 usage("a", "turn", "shared", 12000, 1000); check(13000)
 begin("b", "turn"); model("b", "turn", "one", 2000, 12000); usage("b", "turn", "shared", 12000, 1000); check(13000)
 
-case("short timing, zero timing, recovery and smoothing")
+case("parallel tools, duplicate, unknown, and missing results")
+begin("a", "turn")
+model("a", "turn", "short", 10000, 11000)
+tool("a", "turn", "function_call", "a", 11000)
+tool("a", "turn", "custom_tool_call", "b", 11000)
+usage("a", "turn", "one", 11000, 350); check(11000)
+tool("a", "turn", "custom_tool_call_output", "b", 15000)
+tool("a", "turn", "function_call_output", "a", 21000)
+tool("a", "turn", "function_call_output", "a", 29000)
+tool("a", "turn", "function_call_output", "unknown", 30000)
+tool("a", "turn", "tool_search_call", "c", 31000)
+usage("a", "turn", "two", 31000, 350); check(31000)
+model("a", "turn", "fragment", 31500, 32500)
+usage("a", "turn", "three", 32500, 600); check(32500)
+assert [c["rate"] for c in checks] == [35, 35, 35]
+
+case("unanchored timing and expiry")
 begin("a", "turn"); model("a", "turn", "first", 2000, 12000); usage("a", "turn", "one", 12000, 1000); check(12000)
 model("a", "turn", "short", 13000, 13001); usage("a", "turn", "two", 13001, 920); check(14000)
 model("a", "turn", "zero", 15000, 15000); usage("a", "turn", "three", 15000, 1000); check(15000)
@@ -72,10 +92,12 @@ model("a", "turn", "next", 16000, 26000); usage("a", "turn", "four", 26000, 2000
 check(86001)
 
 case("subsecond accumulation")
-begin("a", "turn")
+begin("a", "turn", 2000)
 for i in range(4):
     at = 2000+i*1000; model("a", "turn", str(i), at, at+400)
+    tool("a", "turn", "function_call", str(i), at+400)
     usage("a", "turn", str(i), at+400, 40); check(at+400)
+    tool("a", "turn", "function_call_output", str(i), at+1000)
 
 case("missing start and end before replayed start")
 usage("a", "unknown", "orphan", 12000, 100); check(13000)
@@ -91,7 +113,10 @@ rng = random.Random(628)
 for source in ("a", "b", "c"): begin(source, "turn")
 for i in range(30):
     source = ("a", "b", "c")[i % 3]; start = 2000+i*6000; duration = rng.randrange(1, 6)*500
+    if i >= 3:
+        tool(source, "turn", "function_call_output", str(i-3), start)
     model(source, "turn", str(i), start, start+duration)
+    tool(source, "turn", "function_call", str(i), start+duration)
     usage(source, "turn", str(i), start+duration, rng.randrange(1, 6)*100); check(start+duration)
 for source in ("c", "a", "b"):
     end(source, "turn", 190000); check(190000)

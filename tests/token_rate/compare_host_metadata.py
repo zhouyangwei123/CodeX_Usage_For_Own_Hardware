@@ -1,4 +1,4 @@
-"""Freeze only numeric lifecycle metadata locally, then compare Python and host."""
+"""Freeze only timing and lifecycle metadata locally, then compare Python and host."""
 import json
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ for i,path in enumerate(paths):
     selected=[]
     for line in path.open(encoding='utf-8'):
         if not any(s in line for s in ('"session_meta"','"task_started"','"task_complete"',
-                                      '"turn_aborted"','"item_completed"','"token_usage_record"')):continue
+                                      '"turn_aborted"','"item_completed"','"token_usage_record"','"response_item"')):continue
         try:row=json.loads(line)
         except ValueError:continue
         kind,q=row.get('type'),row.get('payload',{})
@@ -27,6 +27,7 @@ for i,path in enumerate(paths):
         elif kind=='event_msg' and q.get('type') in ('task_started','task_complete','turn_aborted','item_completed'):
             q={k:q[k] for k in ('type','thread_id','turn_id','started_at_ms','completed_at_ms','item') if k in q}
             if 'item' in q:q['item']={k:q['item'][k] for k in ('type','id') if k in q['item']}
+        elif kind=='response_item' and 'call_id' in q:q={k:q[k] for k in ('thread_id','type','call_id') if k in q}
         elif kind=='token_usage_record':q={k:q[k] for k in ('thread_id','turn_id','response_id','usage') if k in q}
         else:continue
         selected.append(json.dumps({'type':kind,'timestamp':row.get('timestamp'),'payload':q}))

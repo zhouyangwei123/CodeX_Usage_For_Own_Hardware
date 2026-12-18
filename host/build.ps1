@@ -32,7 +32,7 @@ $Sources = @(Get-ChildItem -LiteralPath $SourceDirectory -Recurse -Filter *.cs -
         ($DevelopmentChecks -or -not $_.FullName.StartsWith($TestDirectory, [StringComparison]::OrdinalIgnoreCase)) -and
         $_.Name -notin @('AdventureMenu.cs','AdventureBook.cs','CardBook.cs','CardLibrary.cs','CardMenu.cs')
     } | ForEach-Object FullName)
-$BuildOptions = @()
+$BuildOptions = @('/define:WIN_BLE')
 if ($DevelopmentChecks) {
     $BuildOptions += '/define:HOST_DEVELOPMENT_CHECKS'
 }
@@ -48,6 +48,16 @@ $References = @(
     '/r:System.Xml.Linq.dll',
     '/r:System.Web.Extensions.dll'
 )
+
+# In-box Windows metadata, no SDK installer or runtime sidecars.
+$Framework = Split-Path -Parent $Csc
+foreach ($name in @('System.Runtime','System.Runtime.InteropServices.WindowsRuntime')) {
+    $References += "/r:$Framework\$name.dll"
+}
+$Winmd = Join-Path $env:WINDIR 'System32\WinMetadata'
+foreach ($name in @('Foundation','Devices','Storage','System')) {
+    $References += "/r:$Winmd\Windows.$name.winmd"
+}
 
 $UiaClient = (Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\UIAutomationClient" -Filter UIAutomationClient.dll -Recurse | Select-Object -First 1).FullName
 $UiaTypes = (Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\UIAutomationTypes" -Filter UIAutomationTypes.dll -Recurse | Select-Object -First 1).FullName

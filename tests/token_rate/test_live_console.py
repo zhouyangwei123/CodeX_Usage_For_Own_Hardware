@@ -11,18 +11,22 @@ def model(turn, begin, end, name):
                "item": {"type": "Reasoning", "id": name}}, end)
 
 
-def usage(turn, at, output, identity):
+def usage(turn, at, output, identity, next_start=None):
+    if next_start is not None:
+        turn.tool("function_call", identity, at)
     turn.usage({"response_id": identity,
                 "usage": {"input_tokens": 1000, "cached_input_tokens": 100,
                           "output_tokens": output, "reasoning_output_tokens": 0,
                           "total_tokens": 1000+output}}, at)
+    if next_start is not None:
+        turn.tool("function_call_output", identity, next_start)
 
 
 class LiveConsoleTests(unittest.TestCase):
     def test_real_extreme_timing_pattern_cannot_change_displayed_speed(self):
-        t = Turn(1000); model(t, 1000, 11000, "valid"); usage(t, 11000, 1000, "one")
+        t = Turn(1000); model(t, 1000, 11000, "valid"); usage(t, 11000, 1000, "one", 12000)
         before = t.speed
-        model(t, 12000, 12001, "short"); usage(t, 12001, 920, "two")
+        model(t, 12000, 12001, "short"); usage(t, 12001, 920, "two", 14000)
         self.assertEqual(t.speed, before)
         self.assertEqual(t.output, 1920)
         self.assertEqual(t.snapshot(12001)["average"], 100)
@@ -34,26 +38,53 @@ class LiveConsoleTests(unittest.TestCase):
         t = Turn(1000)
         for i in range(3):
             at = 1000+i*1000
-            model(t, at, at+400, str(i)); usage(t, at+400, 40, str(i))
+            model(t, at, at+400, str(i)); usage(t, at+400, 40, str(i), at+1000)
             self.assertEqual(t.speed is not None, i == 2)
         self.assertEqual(t.speed, 100)
 
     def test_zero_window_does_not_poison_later_responses(self):
-        t = Turn(1000); model(t, 1000, 1000, "empty"); usage(t, 1000, 920, "one")
+        t = Turn(1000); model(t, 1000, 1000, "empty"); usage(t, 1000, 920, "one", 2000)
         model(t, 2000, 12000, "good"); usage(t, 12000, 1000, "two")
         self.assertEqual(t.speed, 100)
 
     def test_ema_smooths_a_real_rate_change(self):
-        t = Turn(1000); model(t, 1000, 11000, "one"); usage(t, 11000, 1000, "one")
+        t = Turn(1000); model(t, 1000, 11000, "one"); usage(t, 11000, 1000, "one", 12000)
         model(t, 12000, 22000, "two"); usage(t, 22000, 2000, "two")
         self.assertAlmostEqual(t.speed, 117.5)
 
     def test_tool_duration_is_not_in_speed(self):
-        t = Turn(1000); model(t, 1000, 11000, "one"); usage(t, 11000, 1000, "one")
+        t = Turn(1000); model(t, 1000, 11000, "one"); usage(t, 11000, 1000, "one", 112000)
         t.item({"started_at_ms": 11000, "completed_at_ms": 111000,
                 "item": {"type": "CommandExecution", "id": "tool"}}, 111000)
         model(t, 112000, 122000, "two"); usage(t, 122000, 1000, "two")
+        self.assertEqual(t.accepted_ms, 20000)
         self.assertEqual(t.speed, 100)
+
+    def test_short_reasoning_is_not_the_duration_of_a_tool_response(self):
+        t = Turn(1000)
+        model(t, 10000, 11000, "short")
+        t.tool("function_call", "a", 11000)
+        t.tool("custom_tool_call", "b", 11000)
+        usage(t, 11000, 350, "one")
+        self.assertEqual(t.speed, 35)
+        t.tool("custom_tool_call_output", "b", 15000)
+        t.tool("function_call_output", "a", 21000)
+        t.tool("function_call_output", "a", 29000)
+        t.tool("function_call_output", "unknown", 30000)
+        usage(t, 31000, 350, "two")
+        self.assertEqual((t.speed, t.accepted_ms), (35, 20000))
+
+    def test_incomplete_batch_and_unanchored_followup_only_count_tokens(self):
+        t = Turn(1000)
+        for call in ("a", "b"):
+            t.tool("function_call", call, 1500)
+        usage(t, 2000, 40, "one")
+        t.tool("function_call_output", "a", 3000)
+        model(t, 3500, 4500, "fragment")
+        usage(t, 4500, 600, "two")
+        model(t, 5500, 6500, "next")
+        usage(t, 6500, 600, "three")
+        self.assertEqual((t.speed, t.measurements, t.output), (40, 1, 1240))
 
     def test_overlap_and_replay_do_not_add_time(self):
         t = Turn(1000); model(t, 1000, 7000, "one"); model(t, 5000, 11000, "two")
@@ -118,7 +149,8 @@ class LiveConsoleTests(unittest.TestCase):
         usage(t, 12000, 1000, "one")
         s = t.snapshot(13000)
         self.assertEqual(s["speed"], 0)
-        self.assertEqual(s["measuredSpeed"], 100)
+        self.assertIsNone(s["measuredSpeed"])
+        self.assertEqual(s["output"], 1000)
         self.assertEqual(s["status"], "本轮已完成")
 
     def test_rolling_minute_is_wall_clock_usage_and_expires_at_exact_boundary(self):

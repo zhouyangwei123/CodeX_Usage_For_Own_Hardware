@@ -15,7 +15,7 @@ def event(m, source, turn, kind, payload, stamp):
 
 
 def begin(m, source, output=1000, turn="same-turn", response=None):
-    event(m, source, turn, "event_msg", {"type": "task_started"}, 1000)
+    event(m, source, turn, "event_msg", {"type": "task_started"}, 2000)
     event(m, source, turn, "event_msg", {"type": "item_completed", "started_at_ms": 2000,
           "completed_at_ms": 12000, "item": {"type": "Reasoning", "id": "item"}}, 12000)
     event(m, source, turn, "token_usage_record", {"response_id": response or source,

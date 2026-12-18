@@ -52,6 +52,7 @@ namespace CodexToolsHost.UI
                 _antigravity = new AntigravityQuotaService();
                 _paper = new PaperSync(_bridge, _usage, Path.GetDirectoryName(config.ConfigPath), config, _antigravity);
                 _paper.StartBookWatch();
+                if(config.BooxEnabled)_paper.ConfigureBoox(true);
             }
             _updates = new ReleaseUpdateService(typeof(TrayApp).Assembly.GetName().Version,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -123,6 +124,22 @@ namespace CodexToolsHost.UI
                     SaveConfigQuietly(); SyncSettingsHud();
                 };
                 hudOptions.DropDownItems.Add(gameUsage);
+                var boox=new ToolStripMenuItem("BOOX 翻页");
+                var booxStatus=new ToolStripMenuItem { Enabled=false };
+                var enable=new ToolStripMenuItem("监控时用 A/B 控制小白马") {CheckOnClick=true,Checked=_config.BooxEnabled};
+                var arrows=new ToolStripMenuItem("改用左右方向键") {CheckOnClick=true,Checked=_config.BooxArrows};
+                var retry=new ToolStripMenuItem("重新启动蓝牙键盘");
+                enable.CheckedChanged+=delegate{
+                    _config.BooxEnabled=enable.Checked;
+                    _paper.ConfigureBoox(enable.Checked);SaveConfigQuietly();
+                };
+                arrows.CheckedChanged+=delegate{_config.BooxArrows=arrows.Checked;SaveConfigQuietly();};
+                retry.Click+=delegate{if(enable.Checked)_paper.ConfigureBoox(true);};
+                boox.DropDownItems.AddRange(new ToolStripItem[]{booxStatus,new ToolStripSeparator(),enable,arrows,retry});
+                boox.DropDownOpening+=delegate{
+                    booxStatus.Text="BOOX P6+ · "+_paper.BooxStatus;
+                    arrows.Enabled=retry.Enabled=enable.Checked;
+                };
                 var reader = new ToolStripMenuItem("启动 TF 读卡器");
                 var books=new ToolStripMenuItem("电子书…");
                 books.Click+=delegate{OpenBooks();};
@@ -134,7 +151,7 @@ namespace CodexToolsHost.UI
                 };
                 menu.Items.AddRange(new ToolStripItem[] {
                     _statusItem, new ToolStripSeparator(), settingsItem, refreshItem, _quotaHudItem,
-                    hudOptions, usageSource, books, reader, new ToolStripSeparator(), _updateItem, exitItem });
+                    hudOptions, usageSource, books, boox, reader, new ToolStripSeparator(), _updateItem, exitItem });
                 if (!SystemInformation.HighContrast) PaperUiStyle.StyleMenu(menu);
             }
             else

@@ -5,9 +5,13 @@ $out=Join-Path $repo 'artifacts\token-rate-host-20261028'
 New-Item -ItemType Directory -Force -Path $out|Out-Null
 & $Python "$PSScriptRoot\generate_host_fixtures.py" "$out\fixtures.json"
 if($LASTEXITCODE -ne 0){throw 'Fixture generation failed'}
-$sources=@(Get-ChildItem -LiteralPath "$repo\host\src" -Recurse -Filter *.cs|ForEach-Object FullName)
+$sources=@(Get-ChildItem -LiteralPath "$repo\host\src" -Recurse -Filter *.cs |
+    Where-Object { $_.FullName -notlike "$repo\host\src\Tests\*" -and
+        $_.Name -notin @('AdventureMenu.cs','AdventureBook.cs','CardBook.cs','CardLibrary.cs','CardMenu.cs') } |
+    ForEach-Object FullName)
 $sources+=Join-Path $PSScriptRoot 'HostRunner.cs'
-$refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Management.dll')
+$refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Management.dll',
+    '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/r:System.Xml.dll','/r:System.Xml.Linq.dll')
 foreach($name in @('UIAutomationClient','UIAutomationTypes','WindowsBase')) {
  $dll=(Get-ChildItem -LiteralPath "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\$name" -Filter "$name.dll" -Recurse|Select-Object -First 1).FullName
  $refs+="/r:$dll"

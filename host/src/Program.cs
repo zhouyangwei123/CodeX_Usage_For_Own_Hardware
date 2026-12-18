@@ -29,7 +29,8 @@ namespace CodexToolsHost
                 Application.SetCompatibleTextRenderingDefault(false);
                 string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 AppConfig config = AppConfig.LoadR02(localAppData);
-                if (!File.Exists(config.ConfigPath) || config.NeedsSave) config.Save();
+                if (Array.IndexOf(args, "--enable-boox") >= 0) { config.BooxEnabled=true; config.Save(); }
+                else if (!File.Exists(config.ConfigPath) || config.NeedsSave) config.Save();
 
                 MainFormHandle = new Form
                 {
