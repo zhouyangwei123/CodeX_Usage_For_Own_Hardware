@@ -1,19 +1,32 @@
-# CodeX Usage (R0.2 墨水屏版)
+# CodeX Usage · R0.2 墨水屏版
 
-[TF 卡自动索引版使用说明](docs/R02-FILE-READER.md) · 上位机 0.6.24 和 App 0.16。打开 TF 卡，直接复制 TXT、EPUB 或 MOBI，等待索引就绪后安全弹出。每本书使用独立文件，没有旧版的 8 书位、4 MiB 单册和 65,534 页限制。
+**Windows 上位机 0.6.29 · B-EPAPER-R02 应用固件 0.22 · Boot 1.0**
 
-[上一版电子书阅读器说明](docs/R02-READER.md) · 本分支上位机 0.6.23、App 0.15。点击浮窗 A、B 下方的书本图标，导入 EPUB、TXT、MOBI，选书及跳章。硬件脱机从 TF 卡读正文。短按下一页，按住 1 至不足 2 秒松开上一页，按满 5 秒切换阅读与监控。
+[下载 v0.6.29](https://github.com/zhouyangwei123/CodeX_Usage_For_Own_Hardware/releases/tag/v0.6.29) · [BOOX 配对与按键](docs/R02-HOST-0.6.29.md) · [电子书与 TF 卡](docs/R02-FILE-READER.md) · [Token/s 计算](docs/R02-HOST-0.6.28.md)
 
-旧版互动功能保存在分支 `feat/r02-card-library-0622`，详见[上一版说明](docs/R02-TF-LIBRARY.md)。电子书版不显示游戏入口，不覆盖旧剧本。
+### 下载与升级
 
-[上位机 0.6.18 使用说明](docs/R02-HOST-0.6.18.md) · 压缩日志、逐响应去重、缓存统计切换及 Codex 用量明细页。
+| 使用场景 | 文件和操作 |
+| --- | --- |
+| 已使用 App 0.22 | 从托盘退出旧版，备份旧程序，运行 `CodexToolsHost-R02.exe`。无需重刷。 |
+| 已有 R0.2 设备，固件较旧 | 先备份 TF 卡。运行新版上位机，在「诊断与设置 → 设备固件升级」中选择 `Application-R02.bin`。保留 Boot。 |
+| 首次安装到空白 R0.2 板卡 | 使用 `FirstInstall-R02.hex` 安装启动程序和应用。日常升级只用应用文件。 |
 
-> **分支说明**：默认分支 `main` 现已全面切换为 **R0.2 墨水屏上位机 + STM32G474CCT6 嵌入式固件（App 0.8 / Boot 1.0）**。旧款 128×64 OLED 硬件版本已归档至 [v0.6.3 Release](https://github.com/zhouyangwei123/CodeX_Usage_For_Own_Hardware/releases/tag/v0.6.3) 与 `feat/account-oled-pixel-20261023` 分支，后续不再维护。
+### 日常使用
 
-- `host/`：Windows WinForms 单文件上位机（`.NET Framework 4.8`，`./host/build.ps1` 输出 `host/release/CodexToolsHost.exe`）。支持双平台（Codex + Antigravity）额度盘、70 天 / 24 小时 1-bit 抖动热力图、每小时统计小票/日报、内置固定微信二维码、自由编排 3 个动态页槽及 Page 3 持久化启动页。
-- `firmware/R02/` & `firmware/bootloader/`：R0.2 墨水屏嵌入式固件源码（STM32G474CCT6，见 [R0.2 固件 0.8 说明](docs/R02-FIRMWARE-0.8.md)）。
-- `tools/build-r02.py` / `tools/install-r02.py`：R0.2 固件编译打包与首次安装工具。
-- `tests/r02/`：上位机测试（`run-host.ps1`）与固件离线测试（`run.ps1 -FirmwareOnly`）。
+- **用量监控**。上位机统计本机 Codex 用量，区分缓存与未缓存输入。浮窗按完整响应估算每秒输出，扣除已匹配的工具执行时间，合计活跃会话。支持额度页、热力图和便签。监控页优先局部刷新，换页及定期清理时全刷。
+- **离线阅读**。点击浮窗顶部书本按钮，打开 TF 卡，将未加密的 TXT、EPUB 或 MOBI 复制到 `Books`，等待索引就绪后安全弹出。支持 18、20、22 px 和三档字重。长按实体侧键 3.5 秒切换阅读与监控，阅读时短按下一页，按住 1 秒至不足 2 秒松开上一页。
+- **BOOX 翻页**。在电脑托盘启用「BOOX 翻页」，再从小白马蓝牙设置连接电脑。R0.2 在线且处于监控模式时，浮窗 B 上一页、A 下一页。R0.2 进入阅读后，两个按钮只控制本地电子书。小白马日常使用无需 USB 调试。
+
+本版移除了米家页面、后台服务和场景快捷动作。升级后旧米家快捷动作重置为「无」。
+
+### 工程目录
+
+- `host/` 包含 Windows WinForms 上位机。使用 .NET Framework 4.8，执行 `./host/build.ps1` 生成 `host/release/CodexToolsHost.exe`。
+- `firmware/R02/` 和 `firmware/bootloader/` 包含 STM32G474CCT6 固件。编译与首次安装工具见 `tools/build-r02.py` 和 `tools/install-r02.py`。
+- `tests/r02/` 覆盖上位机、模拟 TF 卡及固件，验证命令见 [0.6.29 实测记录](docs/R02-HOST-0.6.29.md)。
+
+旧款 128×64 OLED 硬件版本保留在 [v0.6.3](https://github.com/zhouyangwei123/CodeX_Usage_For_Own_Hardware/releases/tag/v0.6.3) 和 `feat/account-oled-pixel-20261023` 分支。此前的 [文字冒险](docs/R02-TF-LIBRARY.md)、[早期阅读器](docs/R02-READER.md) 和 [0.6.18 用量统计](docs/R02-HOST-0.6.18.md) 说明作为历史记录保留。
 
 ---
 
